@@ -3655,13 +3655,32 @@ function fBrokenNums(){
   return s;
 }
 function fSensorMeta(){
-  const out = {}, broken = fBrokenNums(), pos = fProfile().sensorPos || {};
-  Object.keys(fSensorDays()).sort().forEach(d=>Object.entries(fSensorDays()[d]||{}).forEach(([k,s])=>{ out[k] = { k, n:s.n, sp:s.sp }; }));
+  const out = {}, broken = fBrokenNums(), pos = fProfile().sensorPos || {}, floors = fProfile().sensorFloor || {};
+  Object.keys(fSensorDays()).sort().forEach(d=>Object.entries(fSensorDays()[d]||{}).forEach(([k,s])=>{ out[k] = { k, n:s.n, sp0:s.sp }; }));
+  // 층: 지점 프로필에서 센서별로 지정 (엑셀에 층이 없어도 이 설정대로 '1F 홀'처럼 나눔)
+  Object.values(out).forEach(m=>{ m.floor = floors[m.k] || ''; m.sp = m.floor ? m.floor+' '+m.sp0 : m.sp0; });
   Object.values(out).forEach(m=>{ m.pos = pos[m.k] || '미지정'; m.broken = broken.has(fNum(m.n)); m.excluded = m.broken || m.pos==='분석 제외'; });
   return out;
 }
 function fSensorOrder(meta){ return Object.values(meta).sort((a,b)=>((fNum(a.n)??999)-(fNum(b.n)??999)) || String(a.n).localeCompare(String(b.n),'ko')); }
-function fSpaces(meta){ const s = []; fSensorOrder(meta).forEach(m=>{ if(!s.includes(m.sp)) s.push(m.sp); }); return s; }
+const F_FLOORS = ['B2','B1','1F','2F','3F','4F','5F','6F','7F','8F','9F','10F'];
+function fFloorRank(f){ const i = F_FLOORS.indexOf(f); return i<0 ? 99 : i; }
+function fSpaces(meta){ const s = []; fSensorOrder(meta).forEach(m=>{ if(!s.includes(m.sp)) s.push(m.sp); });
+  const fl = sp=>{ const m = Object.values(meta).find(x=>x.sp===sp); return m ? fFloorRank(m.floor) : 99; };
+  return s.map((x,i)=>({x,i})).sort((a,b)=>(fl(a.x)-fl(b.x)) || (a.i-b.i)).map(o=>o.x); }
+// 글에서 층 찾기: '2층', '2F', '지하1층', 'B1' → '2F' / 'B1'
+function fFloorFromText(s){ s = String(s||''); let m = s.match(/(?:지하\s*|B)(\d)\s*(?:층|F)?/i); if(m) return 'B'+m[1]; m = s.match(/(\d{1,2})\s*(?:층|F\b|F(?=[^a-zA-Z]))/i); return m ? m[1]+'F' : ''; }
+// CS에 적힌 공간(층·공간 단어)을 이 지점 센서 공간 후보로 바꿈
+function fSpCandidates(raw, spaces){
+  raw = String(raw||'').trim(); if(!raw || raw==='전체') return [];
+  if(spaces.includes(raw)) return [raw];
+  const fl = fFloorFromText(raw) || (F_FLOORS.includes(raw.split(' ')[0]) ? raw.split(' ')[0] : '');
+  const word = raw.replace(/^(B\d|\d{1,2}F)\s*/,'').replace(/(?:지하\s*)?\d{1,2}\s*층/,'').trim();
+  let c = spaces;
+  if(fl) c = c.filter(s=>s.startsWith(fl+' '));
+  if(word) { const w = c.filter(s=>s.replace(/^(B\d|\d{1,2}F)\s+/,'')===word || s.includes(word)); if(w.length) c = w; else if(!fl) c = []; }
+  return c.length===spaces.length ? [] : c;
+}
 function fSpaceSensors(meta, sp){ const ms = Object.values(meta).filter(m=>m.sp===sp); return ms.some(m=>!m.excluded) ? ms.filter(m=>!m.excluded) : ms; }
 function fSpaceAllExcluded(meta, sp){ const ms = Object.values(meta).filter(m=>m.sp===sp); return ms.length>0 && ms.every(m=>m.excluded); }
 function fSpaceVal(meta, sp, date, h, field){
@@ -3960,12 +3979,12 @@ function fSumm(s, n, max){
   return out.length>(max||90) ? out.slice(0,(max||90)-1)+'…' : out;
 }
 const F_SPACE_WORDS = ['홀','카운터','백룸','주방','룸','매장','사무실','창고','미팅룸','탈의실','로비','DT','드라이브'];
+// CRM 상담 글에서 층·공간 단어를 뽑아둠 (어느 센서 공간인지는 근거를 볼 때 그 지점 설정으로 맞춤)
 function fGuessSpace(text){
   const s = String(text||'');
-  const known = new Set(fSpaces(fSensorMeta()));
-  for(const w of known) if(w && s.includes(w)) return w;
-  for(const w of F_SPACE_WORDS) if(s.includes(w)) return w;
-  return '전체';
+  const fl = fFloorFromText(s);
+  const w = F_SPACE_WORDS.find(x=>s.includes(x)) || '';
+  return (fl && w) ? fl+' '+w : (fl || w || '전체');
 }
 async function fIngestCrm(rows, fname){
   const stores = Object.entries(F.stores).map(([k,s])=>({ k, n:normStore(s.name) })).sort((a,b)=>b.n.length-a.n.length);
@@ -4048,8 +4067,10 @@ function fAnalyze(){
   const setSlot = {};
   spaces.forEach(sp=>{ setSlot[sp] = {}; F_SLOTS.forEach(([n])=>setSlot[sp][n] = []); });
   intervals.forEach(iv=>{
-    if(iv.temp==null || !dates.includes(iv.date) || !setSlot[iv.sp]) return;
-    for(let h=Math.floor(iv.s/60); h<=Math.min(23, Math.floor((iv.e-1)/60)); h++) setSlot[iv.sp][fSlotOf(h)].push(iv.temp);
+    if(iv.temp==null || !dates.includes(iv.date)) return;
+    const ms = fCtlSensors(meta, iv).ms, spK = ms.length && ms.every(m=>m.sp===ms[0].sp) ? ms[0].sp : (setSlot[iv.sp] ? iv.sp : null);
+    if(!spK || !setSlot[spK]) return;
+    for(let h=Math.floor(iv.s/60); h<=Math.min(23, Math.floor((iv.e-1)/60)); h++) setSlot[spK][fSlotOf(h)].push(iv.temp);
   });
   return { meta, spaces, dates, allDates, op, opMean, fullMean, slot, wxSlot, daily, intervals, setSlot };
 }
@@ -4368,10 +4389,10 @@ function fCtlSensors(meta, iv){
   const all = Object.values(meta).filter(m=>!m.excluded);
   const cn = norm(iv.c);
   if(cn){ const byName = all.filter(m=>{ const n = norm(m.n); return n && (n===cn || n.includes(cn) || cn.includes(n)); }); if(byName.length) return { ms:byName, label:byName.map(m=>m.n).join(', ') }; }
-  const sameSp = all.filter(m=>m.sp===iv.sp);
+  const sameSp = all.filter(m=>m.sp0===iv.sp || m.sp===iv.sp);
   const num = fNum(iv.c);
   if(num!=null){ const byNum = sameSp.filter(m=>fNum(m.n)===num && !norm(m.n)); if(byNum.length===1) return { ms:byNum, label:byNum[0].n }; }
-  if(sameSp.length) return { ms:sameSp, label:`${iv.sp} 평균` };
+  if(sameSp.length){ const sps = [...new Set(sameSp.map(m=>m.sp))]; return { ms:sameSp, label:`${sps.join('·')} 평균` }; }
   return { ms:all, label:'매장 전체 평균' };
 }
 function renderFocusIntervals(A){
@@ -4389,8 +4410,9 @@ function renderFocusIntervals(A){
     const vals = [], wx = []; const w = fWxDay(iv.date);
     for(let h=h0; h<=h1; h++){ const v = fAvg(sens.ms.map(m=>{ const s = (fSensorDays()[iv.date]||{})[m.k]; return s ? s.t[h] : null; })); if(v!=null) vals.push(v); if(w && w.t[h]!=null) wx.push(w.t[h]); }
     const set = iv.temp==null ? (/AI/i.test(iv.mode) ? '자동 AI' : iv.mode) : `${iv.mode} ${iv.temp}°C`;
-    const k = iv.sp+'|'+set+'|'+sens.label;
-    const g = groups[k] = groups[k] || { sp:iv.sp, set, mode:iv.mode, temp:iv.temp, label:sens.label, min:0, n:0, vals:[], wx:[], ctrls:new Set(), list:[] };
+    const gsp = sens.ms.length && sens.ms.every(m=>m.sp===sens.ms[0].sp) ? sens.ms[0].sp : iv.sp;
+    const k = gsp+'|'+set+'|'+sens.label;
+    const g = groups[k] = groups[k] || { sp:gsp, set, mode:iv.mode, temp:iv.temp, label:sens.label, min:0, n:0, vals:[], wx:[], ctrls:new Set(), list:[] };
     g.min += iv.e-iv.s; g.n++; g.vals.push(...vals); g.wx.push(...wx); g.ctrls.add(iv.c); g.list.push({ iv, v0:vals[0], v1:vals[vals.length-1] });
   });
   const rows = Object.values(groups).sort((a,b)=>b.min-a.min);
@@ -4487,7 +4509,8 @@ function renderFocusProfile(meta){
     <div style="font-size:12px;font-weight:600;margin-bottom:4px">센서 위치 <span class="f-auto">(창가·출입문 쪽·구석 등을 지정하면 온도가 치우치는 이유가 분석과 CS 근거에 붙어요. "분석 제외"는 평균에서 빼요)</span></div>
     ${order.length ? `<div class="f-pos-grid">${order.map(m=>{ const opts = fPosList(); if(!opts.includes(m.pos)) opts.splice(opts.length-1, 0, m.pos);
       const note = fPosNote(m.pos,'hot') || fPosNote(m.pos,'cold');
-      return `<div class="f-pos ${m.pos==='창가'?'win':m.pos==='출입문 쪽'?'door':''} ${m.excluded?'ex':''}" title="${escAttr(note)}"><b>${escHtml(m.n)} <span class="f-auto">${escHtml(m.sp)}${m.broken?' · 고장':''}</span></b><select data-k="${escAttr(m.k)}" onchange="fSavePos(this.dataset.k, this.value)">${opts.map(x=>`<option ${m.pos===x?'selected':''}>${escHtml(x)}</option>`).join('')}</select></div>`; }).join('')}</div>` : '<div class="f-auto">온습도 데이터를 올리면 센서 목록이 나와요</div>'}
+      return `<div class="f-pos ${m.pos==='창가'?'win':m.pos==='출입문 쪽'?'door':''} ${m.excluded?'ex':''}" title="${escAttr(note)}"><b>${escHtml(m.n)} <span class="f-auto">${escHtml(m.sp0)}${m.broken?' · 고장':''}</span></b><div style="display:flex;gap:4px"><select data-k="${escAttr(m.k)}" onchange="fSaveFloor(this.dataset.k, this.value)" style="width:58px;flex:none" title="층">${['',...F_FLOORS].map(f=>`<option value="${f}" ${m.floor===f?'selected':''}>${f||'층'}</option>`).join('')}</select><select data-k="${escAttr(m.k)}" onchange="fSavePos(this.dataset.k, this.value)">${opts.map(x=>`<option ${m.pos===x?'selected':''}>${escHtml(x)}</option>`).join('')}</select></div></div>`; }).join('')}</div>
+    <div class="row" style="gap:6px;margin-top:6px;font-size:12px;color:var(--text2)">층 일괄 지정: 공간 <select id="fl-sp">${[...new Set(order.map(m=>m.sp0))].map(s=>`<option>${escHtml(s)}</option>`).join('')}</select> → <select id="fl-fl">${F_FLOORS.map(f=>`<option>${f}</option>`).join('')}</select><button class="btn btn-sm" onclick="fBulkFloor()">적용</button><span class="f-auto">층을 지정하면 '1F 홀', '2F 홀'처럼 공간이 나뉘어 모든 분석에 반영돼요. 엑셀에 층이 없어도 이 설정이 계속 쓰여요.</span></div>` : '<div class="f-auto">온습도 데이터를 올리면 센서 목록이 나와요</div>'}
     <div class="row" style="gap:6px;margin-top:8px">
       <input type="text" id="fp-new" placeholder="위치 직접 추가 (예: 계단 옆, 2층)" style="width:240px" onkeydown="if(event.key==='Enter')fAddPos()">
       <button class="btn btn-sm" onclick="fAddPos()">+ 위치 추가</button>
@@ -4507,6 +4530,11 @@ function fDelPos(id){ const o = F.posCustom[id]; if(!o || !confirm(`'${o.label}'
 // 입력칸 change/blur 중에 화면을 바로 다시 그리면 DOM이 엉켜서, 한 박자 뒤에 그림
 let fRenderTimer = null;
 function fRenderSoon(){ clearTimeout(fRenderTimer); fRenderTimer = setTimeout(()=>renderFocusTab(), 0); }
+function fSaveFloor(k, f){ if(!F.store) return; const p = F.profile[F.store] = F.profile[F.store] || {}; p.sensorFloor = p.sensorFloor || {};
+  if(f){ p.sensorFloor[k] = f; focusProfileRef.child(F.store).child('sensorFloor').child(k).set(f).catch(()=>{}); } else { delete p.sensorFloor[k]; focusProfileRef.child(F.store).child('sensorFloor').child(k).remove().catch(()=>{}); }
+  fRenderSoon(); }
+function fBulkFloor(){ const sp = document.getElementById('fl-sp').value, f = document.getElementById('fl-fl').value; const meta = fSensorMeta();
+  Object.values(meta).filter(m=>m.sp0===sp).forEach(m=>fSaveFloor(m.k, f)); }
 function fSaveProfile(field, val){ if(!F.store) return; const p = F.profile[F.store] = F.profile[F.store] || {}; p[field] = val; focusProfileRef.child(F.store).child(field).set(val).catch(()=>{}); fRenderSoon(); }
 function fToggleStructSp(k, sp){
   if(!F.store) return; const p = F.profile[F.store] = F.profile[F.store] || {}; p.structSp = p.structSp || {}; const m = p.structSp[k] = p.structSp[k] || {};
@@ -4613,10 +4641,14 @@ function fEvidence(r, A){
   const hour = r.hour==null ? null : +r.hour;
   const cold = r.cat==='춥다', hot = r.cat==='덥다';
   const spaces = fSpaces(meta).filter(s=>!fSpaceAllExcluded(meta, s));
-  let sp = r.sp && r.sp!=='전체' && spaces.includes(r.sp) ? r.sp : null, spNote = '';
-  if(!sp && (cold||hot) && hour!=null){ // 공간을 모르면 가장 차가운(춥다)/더운(덥다) 공간 기준
-    const vs = spaces.map(s=>({ s, v:fSpaceVal(meta, s, r.date, hour) })).filter(x=>x.v!=null);
-    if(vs.length){ sp = vs.reduce((a,b)=>(cold ? b.v<a.v : b.v>a.v) ? b : a).s; spNote = r.sp && r.sp!=='전체' ? `'${r.sp}'은(는) 센서 공간에 없어서 ` : '공간을 몰라서 '; spNote += `가장 ${cold?'차가운':'더운'} 공간(${sp}) 기준으로 봤어요`; }
+  const cand = fSpCandidates(r.sp, spaces);
+  let sp = cand.length===1 ? cand[0] : null, spNote = '';
+  if(!sp && (cold||hot) && hour!=null){ // 공간이 여러 후보거나 모르면 가장 차가운(춥다)/더운(덥다) 공간 기준
+    const pool = cand.length ? cand : spaces;
+    const vs = pool.map(s=>({ s, v:fSpaceVal(meta, s, r.date, hour) })).filter(x=>x.v!=null);
+    if(vs.length){ sp = vs.reduce((a,b)=>(cold ? b.v<a.v : b.v>a.v) ? b : a).s;
+      spNote = cand.length ? `'${r.sp}'에 해당하는 공간(${cand.join('·')}) 중 ` : (r.sp && r.sp!=='전체' ? `'${r.sp}'은(는) 센서 공간에 없어서 ` : '공간을 몰라서 ');
+      spNote += `가장 ${cold?'차가운':'더운'} 공간(${sp}) 기준으로 봤어요`; }
   }
   const struct = fProfile().struct || {};
   const ctlAll = Object.values(fCtlDays()[r.date]||{}).sort((a,b)=>a.t.localeCompare(b.t));
@@ -4638,7 +4670,7 @@ function fEvidence(r, A){
       const edge = hot ? hi : lo, local = Math.abs(avg-edge.v);
       const otherSp = fSpaces(meta).filter(s=>s!==sp && !fSpaceAllExcluded(meta,s)).map(s=>{ const v = fSpaceVal(meta, s, r.date, hour); return v==null ? null : `${s} ${f1(v)}°C`; }).filter(Boolean).join(' · ');
       const w = fWxDay(r.date), wc = fWxClass(r.date);
-      const ivNow = (A ? A.intervals : fIntervals()).filter(iv=>iv.date===r.date && iv.sp===sp && iv.s<=hour*60+59 && iv.e>hour*60);
+      const ivNow = (A ? A.intervals : fIntervals()).filter(iv=>iv.date===r.date && fCtlSensors(meta, iv).ms.some(m=>m.sp===sp) && iv.s<=hour*60+59 && iv.e>hour*60);
       grid = `<div class="f-ev-grid">
         <div class="f-ev-k"><small>${escHtml(sp)} 평균</small><b>${f1(avg)}°C</b> <em>평소 ${f1(usual)}°C</em></div>
         <div class="f-ev-k"><small>${hot?'가장 높은':'가장 낮은'} 센서</small><b>${escHtml(edge.m.n)} ${f1(edge.v)}°C</b> <em>${escHtml(edge.m.pos!=='미지정'?edge.m.pos:'위치 미지정')}</em></div>
@@ -4647,7 +4679,7 @@ function fEvidence(r, A){
       </div>`;
       if(diff!=null) facts.push(`${sp} 평균은 기간 내 다른 날 같은 시각(${hour}시) 평균 ${f1(usual)}°C보다 ${fSigned(diff)}°C`);
       if((cold||hot) && local>=1.5) facts.push(`${fSn(edge.m.n)} 구역만 공간 평균보다 ${f1(local)}°C ${cold?'낮음':'높음'} (${f1(edge.v)}°C${edge.m.pos!=='미지정'?' · '+edge.m.pos:''})`);
-      const csSp = r.sp && r.sp!=='전체' && !spNote ? sp : (spNote ? null : sp);
+      const csSp = spNote && !cand.length ? null : sp;
       const has = k=>struct[k] && fStructApplies(k, csSp);
       const doorStruct = F_DOOR_KEYS.some(has);
       const effOk = e=>e==='both' || (cold && e==='cold') || (hot && e==='hot');
