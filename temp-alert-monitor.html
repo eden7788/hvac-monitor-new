@@ -312,7 +312,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:#888}
     </div>
     <div class="drop-zone" id="focus-drop">
       <input type="file" id="focus-file" accept=".xlsx,.xls" multiple onchange="fIngestInput(this)">
-      <div class="drop-hint">① 기기별 온습도(시간별) 엑셀 ② 기기 제어 이력 엑셀을 한꺼번에 올려도 돼요. 파일 종류는 자동으로 구분하고, 기간이 겹치면 새 값으로 덮어써요. 봇 레포트와 날씨는 자동으로 붙어요.</div>
+      <div class="drop-hint">① 기기별 온습도(시간별) 엑셀 ② 기기 제어 이력 엑셀 ③ CRM 상담 이력 엑셀을 한꺼번에 올려도 돼요. 파일 종류는 자동으로 구분하고, 기간이 겹치면 새 값으로 덮어써요. 봇 레포트와 날씨는 자동으로 붙어요.</div>
     </div>
     <div class="status-line" id="focus-upload-status"></div>
   </div>
@@ -3582,7 +3582,7 @@ const F = { stores:{}, profile:{}, records:{}, sensor:{}, ctl:{}, wx:{}, brand:n
 const F_SLOTS = [['새벽',0,6],['오픈 준비',7,9],['오전',10,11],['점심',12,13],['오후',14,17],['저녁',18,21],['마감 후',22,23]];
 const F_POS = ['미지정','창가','출입문 쪽','중앙','카운터·주방','백룸','분석 제외'];
 const F_STRUCT = [['doorGap','출입문 이격'],['noAirCurtain','에어커튼 미사용'],['openDoor','출입문 자주 열림'],['windowDraft','통창·창문 틈새 바람'],['sunExposure','창가 일사(햇빛) 영향']];
-const F_CATS = { 'CS':['춥다','덥다','기기 오작동','접속 문제','기타'], '현장 점검':['정기 점검','구조 확인','설치·교체','기타'], '조치':['설정 변경','출동','안내','기타'] };
+const F_CATS = { 'CS':['춥다','덥다','기기 오작동','연결 끊김','접속 문제','설정·스케줄','계약·결제','기타'], '현장 점검':['정기 점검','구조 확인','설치·교체','기타'], '조치':['설정 변경','출동','안내','기타'] };
 const F_ACT_ST = ['예정','진행 중','완료'];
 const F_COLORS = ['#185fa5','#ba7517','#1d9e75','#8e44ad','#c0392b','#16a085','#7f8c8d'];
 const F_WD = ['일','월','화','수','목','금','토'];
@@ -3841,13 +3841,15 @@ async function fIngestFiles(files){
       const cols = Object.keys(rows[0]);
       if(cols.includes('센서명')) parsed.push({ kind:'sensor', rows, name:file.name });
       else if(cols.includes('컨트롤러명')) parsed.push({ kind:'control', rows, name:file.name });
-      else msgs.push(`✗ ${file.name}: 온습도(센서명 열) / 제어 이력(컨트롤러명 열) 파일이 아니에요`);
+      else if(cols.includes('상담 내용') && cols.includes('고객명')) parsed.push({ kind:'crm', rows, name:file.name });
+      else msgs.push(`✗ ${file.name}: 온습도(센서명 열) / 제어 이력(컨트롤러명 열) / CRM 상담 이력(상담 내용 열) 파일이 아니에요`);
     }catch(e){ msgs.push(`✗ ${file.name}: ${e.message}`); }
   }
   // 온습도 파일 먼저 (장소명으로 지점이 정해지므로)
-  parsed.sort((a,b)=>(a.kind==='sensor'?0:1)-(b.kind==='sensor'?0:1));
+  const order = { sensor:0, control:1, crm:2 };
+  parsed.sort((a,b)=>order[a.kind]-order[b.kind]);
   for(const p of parsed){
-    try{ msgs.push(p.kind==='sensor' ? await fIngestSensor(p.rows, p.name) : await fIngestControl(p.rows, p.name)); }
+    try{ msgs.push(p.kind==='sensor' ? await fIngestSensor(p.rows, p.name) : p.kind==='control' ? await fIngestControl(p.rows, p.name) : await fIngestCrm(p.rows, p.name)); }
     catch(e){ msgs.push(`✗ ${p.name}: 저장 중 오류 (${e.message})`); console.error(e); }
   }
   st.textContent = msgs.join('\n');
@@ -3902,6 +3904,67 @@ async function fIngestControl(rows, fname){
   await focusCtlRef.update(flat);
   const ds = [...dates].sort();
   return `✓ 제어 이력: ${storeName} · ${n}건 · ${ds.map(fMd).join(', ')}` + (fileStore ? '' : ' (장소명이 비어 있어 선택한 지점에 저장)');
+}
+
+// ---------- CRM 상담 이력 ----------
+// CRM에서 내려받은 상담 이력 엑셀(전 매장)에서 집중 매장에 해당하는 상담만 골라 CS 기록으로 만든다.
+// 연락처·이메일·고객번호는 저장하지 않는다. 같은 상담번호로 다시 올리면 덮어쓰고, 사람이 분류를 고친 건(locked) 유지.
+function fClassifyCs(text, cat2){
+  const s = String(text||''), c = String(cat2||'');
+  const cold = /춥|추워|추움|추운|추위|차갑|냉기|외풍|쌀쌀|난방이\s*안|안\s*따뜻/.exec(s), hot = /덥|더워|더움|더운|더위|뜨거|안\s*시원|냉방이\s*안/.exec(s);
+  if(cold && hot) return cold.index <= hot.index ? '춥다' : '덥다';
+  if(cold) return '춥다';
+  if(hot) return '덥다';
+  if(/끊김|끊겼|끊어|오프라인|연결이?\s*안/.test(s) || /허브|공유기|라우터/.test(c)) return '연결 끊김';
+  if(/자동으로?\s*(켜|꺼)|켜짐|꺼짐|오작동|미작동|작동이?\s*안|제어가?\s*안|안\s*꺼|안\s*켜|미실행|반복/.test(s) || /컨트롤러|에어컨|센서/.test(c)) return '기기 오작동';
+  if(/QR|로그인|접속|비밀번호|관리자\s*(추가|초대)|어플|앱\s*(오류|에러)/.test(s) || /앱|웹|QR/.test(c)) return '접속 문제';
+  if(/스케줄|설정\s*온도|온도\s*(변경|설정)|AI|휴무|풍향|풍량/.test(s) || /온도|기능/.test(c)) return '설정·스케줄';
+  if(/결제|입금|계약|해지|환불|구독료/.test(s) || /월 결제|계약/.test(c)) return '계약·결제';
+  return '기타';
+}
+// 여러 줄 메모에서 머리말·글머리표를 떼고 앞쪽 몇 줄만
+function fSumm(s, n, max){
+  const lines = String(s||'').split(/\n+/).map(x=>x.replace(/^[\s\-–•·*>]+/,'').replace(/^\(?\d{1,2}[.)]\s+/,'').trim())
+    .filter(x=>x.length>1 && !/^\[[^\]]*\]$/.test(x) && !/^\d{1,2}\/\d{1,2}\/\d{4}/.test(x) && !/^(고객|상담원|매니저)$/.test(x));
+  const out = lines.slice(0, n||1).join(' · ');
+  return out.length>(max||90) ? out.slice(0,(max||90)-1)+'…' : out;
+}
+const F_SPACE_WORDS = ['홀','카운터','백룸','주방','룸','매장','사무실','창고','미팅룸','탈의실','로비','DT','드라이브'];
+function fGuessSpace(text){
+  const s = String(text||'');
+  const known = new Set(fSpaces(fSensorMeta()));
+  for(const w of known) if(w && s.includes(w)) return w;
+  for(const w of F_SPACE_WORDS) if(s.includes(w)) return w;
+  return '전체';
+}
+async function fIngestCrm(rows, fname){
+  const stores = Object.entries(F.stores).map(([k,s])=>({ k, n:normStore(s.name) })).sort((a,b)=>b.n.length-a.n.length);
+  if(!stores.length) return `✗ ${fname}: 집중 매장이 아직 없어요. 지점을 먼저 추가한 뒤 올려주세요.`;
+  const flat = {}, cnt = {}, perStore = {}; let n = 0;
+  rows.forEach(r=>{
+    const cust = normStore(r['고객명']||''); if(!cust) return;
+    const st = stores.find(s=>cust.startsWith(s.n)) || stores.find(s=>cust.includes(s.n)); if(!st) return;
+    const dt = fParseDT(r['상담 시간']); if(!dt) return;
+    const no = String(r['번호']||'').trim() || (dt.d+dt.h+dt.m+cust).replace(/\W/g,'');
+    const body = String(r['상담 내용']||'').trim(), result = String(r['처리 내용']||'').trim();
+    const cat2 = [r['카테고리1_1'], r['카테고리1_2'], r['카테고리1_3']].filter(Boolean).map(String);
+    const id = 'crm_'+safeKeyStr(no);
+    const old = (F.records[st.k]||{})[id];
+    const rec = { type:'CS', src:'CRM', crmNo:no,
+      cat: fClassifyCs(body+'\n'+result, cat2.join(' ')), date:dt.d, hour:dt.h, sp: fGuessSpace(body),
+      text: fSumm(body, 1, 80) || '(내용 없음)', body, result, resultSum: fSumm(result, 2, 140),
+      status: String(r['처리']||'').trim(), dispatch: String(r['출동 여부']||'').trim(), reason: String(r['(대표) 발생 원인']||'').trim(),
+      crmCat: cat2.join(' > '), channel: [r['구분'], r['유형']].filter(Boolean).join(' '),
+      agent: String(r['상담 담당']||'').replace(/\(.*?\)/g,'').trim(), by:'CRM', at: `${dt.d}T${pad2(dt.h)}:${pad2(dt.m)}:00` };
+    if(old && old.locked){ ['cat','sp','hour','date','text'].forEach(k=>{ if(old[k]!==undefined) rec[k] = old[k]; }); rec.locked = true; if(old.actions) rec.actions = old.actions; }
+    else if(old && old.actions) rec.actions = old.actions;
+    flat[`${st.k}/${id}`] = rec; n++;
+    cnt[rec.cat] = (cnt[rec.cat]||0)+1; perStore[st.k] = (perStore[st.k]||0)+1;
+  });
+  if(!n) return `✓ CRM 상담 이력: ${rows.length.toLocaleString('ko-KR')}건 중 집중 매장 상담이 없어요 (고객명이 "할리스 세로수길점 OOO"처럼 지점명으로 시작해야 매칭돼요)`;
+  await focusRecRef.update(flat);
+  const top = Object.entries(cnt).sort((a,b)=>b[1]-a[1]).map(([c,v])=>`${c} ${v}`).join(' · ');
+  return `✓ CRM 상담 이력: ${rows.length.toLocaleString('ko-KR')}건 중 집중 매장 ${Object.keys(perStore).length}곳 ${n}건 반영 (${top})`;
 }
 
 // ---------- 분석 ----------
@@ -4265,27 +4328,52 @@ function renderFocusDaily(A){
   </div>`;
 }
 
+// 제어 구간을 비교할 센서: 이름이 같은 센서 → 같은 번호(이름 없는 "N. 센서") → 같은 공간 평균 → 매장 전체 평균
+function fCtlSensors(meta, iv){
+  const norm = s=>String(s||'').replace(/^\s*\d+\s*[.)]\s*/,'').replace(/센서|에어컨|\(고장\)|\s/g,'').toLowerCase();
+  const all = Object.values(meta).filter(m=>!m.excluded);
+  const cn = norm(iv.c);
+  if(cn){ const byName = all.filter(m=>{ const n = norm(m.n); return n && (n===cn || n.includes(cn) || cn.includes(n)); }); if(byName.length) return { ms:byName, label:byName.map(m=>m.n).join(', ') }; }
+  const sameSp = all.filter(m=>m.sp===iv.sp);
+  const num = fNum(iv.c);
+  if(num!=null){ const byNum = sameSp.filter(m=>fNum(m.n)===num && !norm(m.n)); if(byNum.length===1) return { ms:byNum, label:byNum[0].n }; }
+  if(sameSp.length) return { ms:sameSp, label:`${iv.sp} 평균` };
+  return { ms:all, label:'매장 전체 평균' };
+}
 function renderFocusIntervals(A){
-  const ivs = A.intervals.filter(iv=>A.allDates.includes(iv.date));
+  const ivs = A.intervals.filter(iv=>A.dates.includes(iv.date));
   const ctlDays = Object.keys(fCtlDays()).filter(d=>d>=F.from && d<=F.to);
-  const body = !ctlDays.length ? '<div class="empty" style="padding:1rem">이 기간 제어 이력이 없어요. 기기 제어 이력 엑셀을 올리면 "설정 → 실제 유지 온도"가 나와요.</div>'
-    : !ivs.length ? '<div class="empty" style="padding:1rem">20분 넘게 이어진 가동 구간이 없어요.</div>'
-    : `<div class="f-scroll"><table class="f-tbl"><thead><tr><th class="l">날짜 · 시간</th><th class="l">공간 · 기기</th><th>설정</th><th>제어자</th><th>같은 번호 센서 (시작 → 끝 · 최고)</th><th>공간 평균 (시작 → 끝)</th><th>외기</th></tr></thead><tbody>${ivs.slice(0,60).map(iv=>{
-      const h0 = Math.floor(iv.s/60), h1 = Math.min(23, Math.floor((iv.e-1)/60));
-      const sm = Object.values(A.meta).find(m=>m.sp===iv.sp && fNum(m.n)!=null && fNum(m.n)===fNum(iv.c));
-      const day = fSensorDays()[iv.date]||{};
-      const sv = sm && day[sm.k] ? day[sm.k].t : null;
-      const span = sv ? sv.slice(h0, h1+1).filter(x=>x!=null) : [];
-      const sCell = sv && span.length ? `${escHtml(sm.n)} ${f1(sv[h0])} → ${f1(sv[h1])}° · ${iv.mode==='냉방'?'최저 '+f1(Math.min(...span)):'최고 '+f1(Math.max(...span))}` : '<span class="f-auto">매칭 센서 없음</span>';
-      const a0 = fSpaceVal(A.meta, iv.sp, iv.date, h0), a1 = fSpaceVal(A.meta, iv.sp, iv.date, h1);
-      const w = fWxDay(iv.date);
-      return `<tr><td class="l">${fMd(iv.date)} ${fHm(iv.s)}~${fHm(iv.e)}</td><td class="l">${escHtml(iv.sp)} · ${escHtml(iv.c)}</td><td>${escHtml(iv.mode)} ${iv.temp!=null?iv.temp+'°C':''} ${iv.fan&&iv.fan!=='-'?escHtml(iv.fan):''}</td><td>${escHtml(iv.by)}</td><td>${sCell}</td><td>${f1(a0)} → ${f1(a1)}°</td><td>${w&&w.t[h0]!=null?f1(w.t[h0])+'°':'-'}</td></tr>`;
-    }).join('')}</tbody></table></div>${ivs.length>60?`<div class="f-auto" style="margin-top:4px">처음 60개만 표시</div>`:''}`;
-  return `<div class="card">
-    <div class="setting-label">🎛 이렇게 운영하면 몇 도로 유지되나</div>
-    <div class="setting-desc">제어 이력에서 실제로 실행된 가동 구간(20분 이상)을 찾아, 그동안 같은 번호 센서와 공간 평균이 어떻게 움직였는지 보여줘요. 실행 안 된(연결 끊김) 명령은 뺐어요.</div>
-    ${body}
-  </div>`;
+  const card = body=>`<div class="card">
+    <div class="setting-label">🎛 설정별 실제 유지 온도</div>
+    <div class="setting-desc">어떤 설정으로 틀었을 때 실내가 실제로 몇 도였는지 묶어서 보여줘요. 설정보다 많이 따뜻하면 과난방(줄여도 됨), 못 미치면 용량·구조 문제를 의심해볼 수 있어요. 실행 안 된(연결 끊김) 명령과 20분 미만 가동은 뺐어요.</div>${body}</div>`;
+  if(!ctlDays.length) return card('<div class="empty" style="padding:1rem">이 기간 제어 이력이 없어요. 기기 제어 이력 엑셀을 올리면 채워져요.</div>');
+  if(!ivs.length) return card('<div class="empty" style="padding:1rem">이 기간(필터 포함)에 20분 넘게 이어진 가동 구간이 없어요.</div>');
+  const groups = {};
+  ivs.forEach(iv=>{
+    const sens = fCtlSensors(A.meta, iv);
+    const h0 = Math.floor(iv.s/60), h1 = Math.min(23, Math.floor((iv.e-1)/60));
+    const vals = [], wx = []; const w = fWxDay(iv.date);
+    for(let h=h0; h<=h1; h++){ const v = fAvg(sens.ms.map(m=>{ const s = (fSensorDays()[iv.date]||{})[m.k]; return s ? s.t[h] : null; })); if(v!=null) vals.push(v); if(w && w.t[h]!=null) wx.push(w.t[h]); }
+    const set = iv.temp==null ? (/AI/i.test(iv.mode) ? '자동 AI' : iv.mode) : `${iv.mode} ${iv.temp}°C`;
+    const k = iv.sp+'|'+set+'|'+sens.label;
+    const g = groups[k] = groups[k] || { sp:iv.sp, set, mode:iv.mode, temp:iv.temp, label:sens.label, min:0, n:0, vals:[], wx:[], ctrls:new Set(), list:[] };
+    g.min += iv.e-iv.s; g.n++; g.vals.push(...vals); g.wx.push(...wx); g.ctrls.add(iv.c); g.list.push({ iv, v0:vals[0], v1:vals[vals.length-1] });
+  });
+  const rows = Object.values(groups).sort((a,b)=>b.min-a.min);
+  const row = g=>{
+    const ind = fAvg(g.vals), diff = ind!=null && g.temp!=null ? ind-g.temp : null;
+    let note = '';
+    if(diff!=null){ const heat = g.mode==='난방'; const over = heat ? diff>=2 : diff<=-2, under = heat ? diff<=-2 : diff>=2;
+      note = over ? `<span class="badge badge-warn">${heat?'설정보다 따뜻':'설정보다 시원'}</span>` : under ? `<span class="badge badge-danger">설정에 못 미침</span>` : '<span class="badge badge-ok">설정 근처</span>'; }
+    return `<tr><td class="l"><b>${escHtml(g.sp)}</b> · ${escHtml(g.set)}<br><span class="f-auto">${[...g.ctrls].slice(0,3).map(escHtml).join(', ')}${g.ctrls.size>3?` 외 ${g.ctrls.size-3}`:''}</span></td><td>${g.min>=60?Math.floor(g.min/60)+'시간 ':''}${g.min%60?g.min%60+'분':''}<br><span class="f-auto">${g.n}회</span></td><td><b>${f1(ind)}°</b><br><span class="f-auto">${escHtml(g.label)}</span></td><td>${diff==null?'-':fSigned(diff)}<br>${note}</td><td>${g.wx.length?f1(fAvg(g.wx))+'°':'-'}</td></tr>`;
+  };
+  const head = '<thead><tr><th class="l">공간 · 설정</th><th>가동</th><th>가동 중 실내</th><th>설정 대비</th><th>외기</th></tr></thead>';
+  const top = rows.slice(0,6), rest = rows.slice(6);
+  const detail = ivs.slice(0,200).map(iv=>{ const s = fCtlSensors(A.meta, iv); const h0 = Math.floor(iv.s/60), h1 = Math.min(23, Math.floor((iv.e-1)/60)); const day = fSensorDays()[iv.date]||{}; const v = h=>fAvg(s.ms.map(m=>day[m.k]?day[m.k].t[h]:null));
+    return `<tr><td class="l">${fMd(iv.date)} ${fHm(iv.s)}~${fHm(iv.e)}</td><td class="l">${escHtml(iv.sp)} · ${escHtml(iv.c)}</td><td>${escHtml(iv.mode)} ${iv.temp!=null?iv.temp+'°C':''}</td><td>${escHtml(iv.by)}</td><td>${f1(v(h0))} → ${f1(v(h1))}° <span class="f-auto">${escHtml(s.label)}</span></td></tr>`; }).join('');
+  return card(`<div class="f-scroll"><table class="f-tbl">${head}<tbody>${top.map(row).join('')}</tbody></table></div>
+    ${rest.length?`<details style="margin-top:6px"><summary style="cursor:pointer;font-size:12px;color:var(--text2)">설정 ${rest.length}개 더 보기</summary><div class="f-scroll"><table class="f-tbl">${head}<tbody>${rest.map(row).join('')}</tbody></table></div></details>`:''}
+    <details style="margin-top:6px"><summary style="cursor:pointer;font-size:12px;color:var(--text2)">가동 구간 ${ivs.length}개 하나씩 보기</summary><div class="f-scroll"><table class="f-tbl"><thead><tr><th class="l">날짜 · 시간</th><th class="l">공간 · 기기</th><th>설정</th><th>제어자</th><th>실내 (시작 → 끝)</th></tr></thead><tbody>${detail}</tbody></table></div>${ivs.length>200?'<div class="f-auto">처음 200개만</div>':''}</details>`);
 }
 
 function renderFocusHeat(A){
@@ -4366,7 +4454,7 @@ function fOpenForm(rec){
   document.getElementById('ff-hour').value = rec && rec.hour!=null ? String(rec.hour) : '';
   if(rec && rec.sp) document.getElementById('ff-sp').value = rec.sp;
   document.getElementById('ff-text').value = rec ? (rec.text||'') : '';
-  document.getElementById('ff-cause').value = rec ? (rec.cause||'') : '';
+  document.getElementById('ff-cause').value = rec ? (rec.cause || rec.resultSum || '') : '';
   document.getElementById('ff-actions').value = rec ? (rec.actions||[]).map(a=>a.text).join('\n') : '';
   document.querySelectorAll('#ff-struct input').forEach(i=>{ i.checked = !!(rec && rec.struct && rec.struct[i.dataset.k]); });
   document.getElementById('ff-submit').textContent = rec ? '수정 저장' : '저장';
@@ -4396,8 +4484,8 @@ function fSaveRecord(ev){
   const actions = document.getElementById('ff-actions').value.split('\n').map(s=>s.trim()).filter(Boolean).map(t=>{ const prev = old && (old.actions||[]).find(a=>a.text===t); return prev ? prev : { text:t, status:'예정' }; });
   const struct = {};
   if(type==='현장 점검') document.querySelectorAll('#ff-struct input').forEach(i=>{ if(i.checked) struct[i.dataset.k] = true; });
-  const rec = { type, cat:document.getElementById('ff-cat').value, date:date||'', hour: hv==='' ? null : +hv, sp:document.getElementById('ff-sp').value,
-    text, cause:document.getElementById('ff-cause').value.trim(), actions, struct,
+  const rec = { ...(old||{}), type, cat:document.getElementById('ff-cat').value, date:date||'', hour: hv==='' ? null : +hv, sp:document.getElementById('ff-sp').value,
+    text, cause:document.getElementById('ff-cause').value.trim(), actions, struct, locked: old && old.src==='CRM' ? true : (old ? !!old.locked : false),
     by: old ? (old.by||'') : (getUserName(true)||''), at: old ? (old.at||new Date().toISOString()) : new Date().toISOString(), editedAt: old ? new Date().toISOString() : null };
   const ref = F.editing ? focusRecRef.child(F.store).child(F.editing) : focusRecRef.child(F.store).push();
   ref.set(rec).catch(e=>alert('저장하지 못했어요: '+e.message));
@@ -4413,12 +4501,19 @@ function fEvidence(r, A){
   const day = fSensorDays()[r.date];
   if(!day) return `<div class="f-ev"><h5>📎 데이터 근거</h5>${fMd(r.date)} 온습도 데이터가 아직 없어요. 그 주 엑셀을 올리면 자동으로 채워져요.</div>`;
   const hour = r.hour==null ? null : +r.hour;
-  const sp = r.sp && r.sp!=='전체' ? r.sp : null;
   const cold = r.cat==='춥다', hot = r.cat==='덥다';
+  const spaces = fSpaces(meta).filter(s=>!fSpaceAllExcluded(meta, s));
+  let sp = r.sp && r.sp!=='전체' && spaces.includes(r.sp) ? r.sp : null, spNote = '';
+  if(!sp && (cold||hot) && hour!=null){ // 공간을 모르면 가장 차가운(춥다)/더운(덥다) 공간 기준
+    const vs = spaces.map(s=>({ s, v:fSpaceVal(meta, s, r.date, hour) })).filter(x=>x.v!=null);
+    if(vs.length){ sp = vs.reduce((a,b)=>(cold ? b.v<a.v : b.v>a.v) ? b : a).s; spNote = r.sp && r.sp!=='전체' ? `'${r.sp}'은(는) 센서 공간에 없어서 ` : '공간을 몰라서 '; spNote += `가장 ${cold?'차가운':'더운'} 공간(${sp}) 기준으로 봤어요`; }
+  }
   const struct = fProfile().struct || {};
   const ctlAll = Object.values(fCtlDays()[r.date]||{}).sort((a,b)=>a.t.localeCompare(b.t));
   const ctlNear = hour==null ? ctlAll : ctlAll.filter(c=>Math.abs(+c.t.slice(0,2)-hour)<=1);
   const facts = [];
+  if(spNote) facts.push(spNote);
+  if(r.src==='CRM') facts.push(`CRM 상담 시각(${pad2(hour??0)}시) 기준이에요 — 실제로 불편했던 시각과 다를 수 있어요`);
   let grid = '', verdict = '', draft = '';
   if(hour!=null && sp){
     const sens = fSpaceSensors(meta, sp).map(m=>({ m, v: day[m.k] ? day[m.k].t[hour] : null })).filter(x=>x.v!=null);
@@ -4493,27 +4588,46 @@ function fCopyDraft(btn){
   const t = btn.closest('.f-ev').querySelector('.f-draft').textContent;
   navigator.clipboard.writeText(t).then(()=>{ btn.textContent = '복사됨'; setTimeout(()=>btn.textContent='복사', 1500); }).catch(()=>{ btn.textContent = '복사 실패'; });
 }
+function fToggleRecAll(){ F.recAll = !F.recAll; renderFocusRecords(F.lastA); }
 function renderFocusRecords(A){
   const el = document.getElementById('focus-records'); if(!el) return;
-  const list = fRecordsList();
-  if(!list.length){ el.innerHTML = '<div class="empty" style="padding:1.2rem">아직 기록이 없어요. "+ 기록 추가"로 현장 점검이나 CS를 남겨보세요.</div>'; return; }
+  const all = fRecordsList();
+  if(!all.length){ el.innerHTML = '<div class="empty" style="padding:1.2rem">아직 기록이 없어요. "+ 기록 추가"로 현장 점검이나 CS를 남기거나, CRM 상담 이력 엑셀을 위 업로드 칸에 올려보세요.</div>'; return; }
+  // 기본은 선택한 기간 안 기록 + 현장 점검(구조 정보라 항상)
+  const inRange = r=>r.type==='현장 점검' || !r.date || (r.date>=F.from && r.date<=F.to);
+  const list = F.recAll ? all : all.filter(inRange);
+  const hidden = all.length - list.length;
   const tb = t=>t==='CS'?'badge-danger':t==='현장 점검'?'badge-info':'badge-ok';
-  el.innerHTML = list.map(r=>{
+  const cats = {}; list.filter(r=>r.type==='CS').forEach(r=>cats[r.cat||'기타'] = (cats[r.cat||'기타']||0)+1);
+  const head = `<div class="row" style="justify-content:space-between;margin-bottom:8px;font-size:12px;color:var(--text2)">
+    <span>${F.recAll?'전체':'이 기간'} 기록 ${list.length}건${Object.keys(cats).length?' · CS '+Object.entries(cats).sort((a,b)=>b[1]-a[1]).map(([c,n])=>`${escHtml(c)} ${n}`).join(' · '):''}</span>
+    ${hidden||F.recAll?`<button class="btn btn-sm" onclick="fToggleRecAll()">${F.recAll?'이 기간만 보기':`기간 밖 기록 ${hidden}건도 보기`}</button>`:''}</div>`;
+  el.innerHTML = head + (list.length ? list.map(r=>{
     const structTxt = F_STRUCT.filter(([k])=>r.struct && r.struct[k]).map(([k,l])=>l);
+    const title = r.src==='CRM' ? (r.text||'') : (fSumm(r.text, 1, 80) || r.text || '');
+    const resLine = r.src==='CRM' ? r.resultSum : fSumm(r.cause, 2, 140);
+    const acts = r.actions||[], open = acts.filter(a=>a.status!=='완료'), done = acts.length-open.length;
+    const temp = r.type==='CS' && (r.cat==='춥다' || r.cat==='덥다');
+    const ev = fEvidence(r, A);
+    const raw = [r.body&&r.body!==title?`<b>상담 내용</b><br>${escHtml(r.body).replace(/\n/g,'<br>')}`:'', r.result?`<b>처리 내용</b><br>${escHtml(r.result).replace(/\n/g,'<br>')}`:'', r.src!=='CRM' && r.text && r.text!==title?`<b>내용</b><br>${escHtml(r.text).replace(/\n/g,'<br>')}`:'', r.src!=='CRM' && r.cause && fSumm(r.cause,2,140)!==r.cause?`<b>원인 · 확인</b><br>${escHtml(r.cause).replace(/\n/g,'<br>')}`:''].filter(Boolean).join('<br><br>');
     return `<div class="f-rec">
-      <div class="f-rec-head"><span class="badge ${tb(r.type)}">${escHtml(r.type)}</span>${r.cat?`<span class="badge badge-mute">${escHtml(r.cat)}</span>`:''}<span class="ttl">${escHtml(r.text||'')}</span>
+      <div class="f-rec-head"><span class="badge ${tb(r.type)}">${escHtml(r.type)}</span>${r.cat?`<span class="badge badge-mute">${escHtml(r.cat)}</span>`:''}${r.src==='CRM'?'<span class="badge badge-info">CRM</span>':''}
+        <span class="ttl">${escHtml(title)}</span>
         <span class="when">${r.date?fMd(r.date):'날짜 없음'}${r.hour!=null?' '+r.hour+'시':''}${r.sp&&r.sp!=='전체'?' · '+escHtml(r.sp):''}</span>
         <button class="btn btn-sm" data-id="${escAttr(r.id)}" onclick="fEditRecord(this.dataset.id)">수정</button>
         <button class="btn btn-sm" style="color:var(--danger)" data-id="${escAttr(r.id)}" onclick="fDeleteRecord(this.dataset.id)">삭제</button></div>
       <div class="f-rec-body">
-        ${r.cause?`<div><b>원인 · 확인</b> ${escHtml(r.cause).replace(/\n/g,'<br>')}</div>`:''}
-        ${structTxt.length?`<div><b>확인된 구조 요인</b> ${structTxt.map(s=>`<span class="badge badge-info">${escHtml(s)}</span>`).join(' ')}</div>`:''}
-        ${(r.actions||[]).length?`<div style="margin-top:4px"><b>후속 조치</b>${(r.actions||[]).map((a,i)=>`<div class="row" style="gap:6px;margin-top:3px"><select data-id="${escAttr(r.id)}" data-i="${i}" onchange="fSetActionStatus(this.dataset.id, +this.dataset.i, this.value)" style="font-size:12px;padding:2px 6px">${F_ACT_ST.map(s=>`<option ${a.status===s?'selected':''}>${s}</option>`).join('')}</select><span style="${a.status==='완료'?'text-decoration:line-through;color:var(--text3)':''}">${escHtml(a.text)}</span></div>`).join('')}</div>`:''}
-        ${fEvidence(r, A)}
-        <div class="f-auto" style="margin-top:6px">${escHtml(r.by||'')}${r.at?' · '+fmtDT(r.at):''}${r.editedAt?' (수정 '+fmtDT(r.editedAt)+')':''}</div>
+        ${resLine?`<div><b>${r.src==='CRM'?'처리':'원인 · 확인'}</b> ${escHtml(resLine)}</div>`:''}
+        ${(r.status||r.dispatch||r.reason||r.crmCat)?`<div class="row" style="gap:4px;margin-top:3px">${r.status?`<span class="badge ${/완료/.test(r.status)?'badge-ok':'badge-warn'}">${escHtml(r.status)}</span>`:''}${r.dispatch?`<span class="badge ${r.dispatch==='출동'?'badge-danger':'badge-mute'}">${escHtml(r.dispatch)}</span>`:''}${r.reason?`<span class="badge badge-mute">${escHtml(r.reason)}</span>`:''}${r.crmCat?`<span class="f-auto">${escHtml(r.crmCat)}</span>`:''}</div>`:''}
+        ${structTxt.length?`<div style="margin-top:3px"><b>확인된 구조 요인</b> ${structTxt.map(s=>`<span class="badge badge-info">${escHtml(s)}</span>`).join(' ')}</div>`:''}
+        ${acts.length?`<div style="margin-top:4px"><b>후속 조치</b> <span class="f-auto">${open.length?`남은 ${open.length}건`:'모두 완료'}${done?` · 완료 ${done}`:''}</span>${acts.map((a,i)=>({a,i})).filter(x=>x.a.status!=='완료').slice(0,3).map(({a,i})=>`<div class="row" style="gap:6px;margin-top:3px"><select data-id="${escAttr(r.id)}" data-i="${i}" onchange="fSetActionStatus(this.dataset.id, +this.dataset.i, this.value)" style="font-size:12px;padding:2px 6px">${F_ACT_ST.map(s=>`<option ${a.status===s?'selected':''}>${s}</option>`).join('')}</select><span>${escHtml(fSumm(a.text,1,90))}</span></div>`).join('')}
+          ${acts.length>Math.min(3,open.length)?`<details style="margin-top:3px"><summary style="cursor:pointer;font-size:12px;color:var(--text2)">후속 조치 전체 ${acts.length}건</summary>${acts.map((a,i)=>`<div class="row" style="gap:6px;margin-top:3px"><select data-id="${escAttr(r.id)}" data-i="${i}" onchange="fSetActionStatus(this.dataset.id, +this.dataset.i, this.value)" style="font-size:12px;padding:2px 6px">${F_ACT_ST.map(s=>`<option ${a.status===s?'selected':''}>${s}</option>`).join('')}</select><span style="${a.status==='완료'?'text-decoration:line-through;color:var(--text3)':''}">${escHtml(a.text)}</span></div>`).join('')}</details>`:''}</div>`:''}
+        ${ev?`<details ${temp?'open':''} style="margin-top:6px"><summary style="cursor:pointer;font-size:12px;color:#0f3f70;font-weight:600">📎 데이터 근거${temp?'':' 보기'}</summary>${ev}</details>`:''}
+        ${raw?`<details style="margin-top:4px"><summary style="cursor:pointer;font-size:12px;color:var(--text2)">원문 보기</summary><div style="margin-top:4px;padding:8px 10px;background:var(--surface2);border-radius:6px;font-size:12px">${raw}</div></details>`:''}
+        <div class="f-auto" style="margin-top:6px">${r.src==='CRM'?`CRM ${escHtml(r.channel||'')} · 상담 ${escHtml(r.agent||'')}${r.locked?' · 분류 수정함':''}`:`${escHtml(r.by||'')}${r.at?' · '+fmtDT(r.at):''}${r.editedAt?' (수정 '+fmtDT(r.editedAt)+')':''}`}</div>
       </div>
     </div>`;
-  }).join('');
+  }).join('') : '<div class="empty" style="padding:1rem">이 기간 기록이 없어요</div>');
 }
 
 // ---------- 슬랙 요약 ----------
