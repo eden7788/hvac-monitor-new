@@ -3577,10 +3577,22 @@ const focusCtlRef = db.ref('/focusControl');
 const focusRecRef = db.ref('/focusRecords');
 const focusWxRef = db.ref('/focusWeather');
 
-const F = { structCustom:{}, stores:{}, profile:{}, records:{}, sensor:{}, ctl:{}, wx:{}, brand:null, store:null, from:'', to:'', wxFilter:'all',
+const F = { posCustom:{}, structCustom:{}, stores:{}, profile:{}, records:{}, sensor:{}, ctl:{}, wx:{}, brand:null, store:null, from:'', to:'', wxFilter:'all',
   listening:null, loadPromise:null, editing:null, wxError:'', pending:false, detailAsked:'' };
 const F_SLOTS = [['새벽',0,6],['오픈 준비',7,9],['오전',10,11],['점심',12,13],['오후',14,17],['저녁',18,21],['마감 후',22,23]];
-const F_POS = ['미지정','창가','출입문 쪽','중앙','카운터·주방','백룸','분석 제외'];
+// 센서 위치. 위치마다 온도가 치우치는 이유를 해석에 붙인다 (hot: 높게 나올 때, cold: 낮게 나올 때)
+const F_POS = ['미지정','창가','출입문 쪽','중앙','벽 쪽(외벽)','구석·막힌 공간','에어컨 바로 아래','카운터','주방','사무실','백룸·창고','분석 제외'];
+const F_POS_NOTE = {
+  '창가': { hot:'창가라 햇빛(일사) 영향을 받아요', cold:'창가라 유리·틈새로 냉기가 전해질 수 있어요' },
+  '출입문 쪽': { cold:'출입문 쪽이라 문이 열릴 때 바깥 공기가 들어와요' },
+  '벽 쪽(외벽)': { cold:'외벽 쪽이라 겨울에 벽에서 냉기가 전해질 수 있어요', hot:'외벽 쪽이라 여름에 벽이 달궈질 수 있어요' },
+  '구석·막힌 공간': { hot:'구석·막힌 공간이라 공기가 고여 열이 모일 수 있어요', cold:'구석·막힌 공간이라 에어컨 바람이 잘 닿지 않을 수 있어요' },
+  '에어컨 바로 아래': { hot:'에어컨 바로 아래라 난방 바람을 직접 받아 높게 나올 수 있어요', cold:'에어컨 바로 아래라 냉방 바람을 직접 받아 낮게 나올 수 있어요' },
+  '주방': { hot:'주방이라 조리 기구 열이 더해져요' }
+};
+const focusPosRef = db.ref('/focusPosCustom');
+function fPosList(){ return [...F_POS.slice(0,-1), ...Object.values(F.posCustom||{}).map(o=>o&&o.label).filter(Boolean), '분석 제외']; }
+function fPosNote(pos, dir){ const n = F_POS_NOTE[pos]; return n ? (n[dir]||'') : ''; }
 // 구조 요인: [키, 이름, 영향] — 영향 cold=춥다 쪽, hot=덥다 쪽, both=둘 다. 직접 추가한 요인은 /focusStructCustom 에 저장 (모든 지점 공통 목록)
 const F_STRUCT = [['doorGap','출입문 이격','cold'],['noAirCurtain','에어커튼 미사용','cold'],['openDoor','출입문 자주 열림','cold'],['counterNearDoor','카운터가 출입구와 가까움','cold'],['strongWind','외기(바람)가 강하게 들어옴','cold'],['windowDraft','통창·창문 틈새 바람','cold'],['highCeiling','층고가 높음','both'],['sunExposure','창가 일사(햇빛) 영향','hot'],['heatSource','열 나는 기기(주방·식기세척기 등)','hot']];
 const F_DOOR_KEYS = ['doorGap','noAirCurtain','openDoor','counterNearDoor','strongWind'];
@@ -3610,7 +3622,10 @@ function fTabActive(){ const t = document.getElementById('tab-focus'); return !!
 function fStoreName(){ return F.store && F.stores[F.store] ? F.stores[F.store].name : ''; }
 function fShortName(name){ const b = brandOf(name); const r = String(name||'').trim().slice(b.length).trim(); return r || name; }
 function fProfile(){ return F.profile[F.store] || {}; }
-function fOp(){ const p = fProfile(); const n = (v,d)=> v===''||v==null||isNaN(+v) ? d : Math.max(0, Math.min(23, +v)); return [n(p.opFrom,10), n(p.opTo,21)]; }
+function fOpRaw(){ const p = fProfile(); const n = (v,d)=> v===''||v==null||isNaN(+v) ? d : Math.max(0, Math.min(23, Math.round(+v))); return [n(p.opFrom,10), n(p.opTo,21)]; }
+// 끝 시각이 시작보다 같거나 빠르면(예: 0~0) 잘못 들어간 값으로 보고 기본 10~21시를 쓴다
+function fOp(){ const o = fOpRaw(); return o[1] > o[0] ? o : [10, 21]; }
+function fOpInvalid(){ const o = fOpRaw(); return !(o[1] > o[0]); }
 function fSensorDays(){ return F.sensor[F.store] || {}; }
 function fCtlDays(){ return F.ctl[F.store] || {}; }
 function fHeat(v){
@@ -4072,6 +4087,7 @@ function fInsights(A){
     if(diff<0 && m.pos==='출입문 쪽' && F_DOOR_KEYS.some(k=>struct[k] && fStructApplies(k, m.sp))) link = ' <span style="color:var(--info)">↔ 출입문 쪽 · 외풍 유입 구조 (현장 점검)</span>';
     else if(diff<0 && m.pos==='창가' && struct.windowDraft) link = ' <span style="color:var(--info)">↔ 창가 · 틈새 바람 (현장 점검)</span>';
     else if(diff>0 && m.pos==='창가') link = ' <span style="color:var(--info)">↔ 창가 센서 · 일사 영향 가능 (아래 맑은 날/흐린 날 비교)</span>';
+    else if(fPosNote(m.pos, diff>0?'hot':'cold')) link = ` <span style="color:var(--info)">↔ ${escHtml(fPosNote(m.pos, diff>0?'hot':'cold'))}</span>`;
     else if(m.pos==='미지정') link = ' <span style="color:var(--text3)">· 아래 지점 프로필에서 센서 위치를 지정하면 원인을 연결해 드려요</span>';
     out.push({ lv:'warn', tag:'센서', html:`${escHtml(m.sp)} <b>${escHtml(m.n)}</b>: 영업시간에 같은 공간 평균보다 <b>${fSigned(diff)}°C</b> ${diff>0?'높게':'낮게'} 유지돼요 (평균 ${f1(fAvg(v))}°C).${link}` });
   });
@@ -4420,7 +4436,8 @@ function renderFocusProfile(meta){
   return `<div class="card">
     <div class="setting-label">🗂 지점 프로필 · ${escHtml(fStoreName())}</div>
     <div class="setting-desc">한 번 정해두면 매주 분석과 CS 근거 카드에 계속 쓰여요. 바꾸면 바로 저장돼요.</div>
-    <div class="row" style="margin-bottom:10px;font-size:13px">영업시간 <input type="number" min="0" max="23" value="${op[0]}" style="width:64px" onchange="fSaveProfile('opFrom', this.value)"> 시 ~ <input type="number" min="0" max="23" value="${op[1]}" style="width:64px" onchange="fSaveProfile('opTo', this.value)"> 시</div>
+    <div class="row" style="margin-bottom:10px;font-size:13px">영업시간 <input type="number" min="0" max="23" value="${fOpRaw()[0]}" style="width:64px" onchange="fSaveProfile('opFrom', this.value)"> 시 ~ <input type="number" min="0" max="23" value="${fOpRaw()[1]}" style="width:64px" onchange="fSaveProfile('opTo', this.value)"> 시
+      ${fOpInvalid() ? '<span class="badge badge-warn">끝 시각이 시작보다 빨라서 기본 10~21시로 계산 중이에요. 영업시간을 다시 넣어주세요</span>' : ''}</div>
     <div style="font-size:12px;font-weight:600;margin-bottom:4px">구조 요인 <span class="f-auto">(현장 점검 기록에서 체크해도 여기 반영돼요)</span></div>
     ${(()=>{ const sps = fSpaces(meta); const on = fStructList().filter(([k])=>struct[k]); if(!on.length) return '';
       return `<div style="border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-bottom:8px;background:var(--surface2)"><div class="f-auto" style="margin-bottom:4px">체크한 요인의 적용 공간 — 고르지 않으면 지점 전체예요. CS 근거에는 그 공간 요인만 붙어요.</div>${on.map(([k,label])=>{ const cur = fStructSpaces(k);
@@ -4432,20 +4449,39 @@ function renderFocusProfile(meta){
       <button class="btn btn-sm" onclick="fAddStruct()">+ 요인 추가</button>
       <span class="f-auto">추가한 요인은 모든 지점에서 고를 수 있어요</span>
     </div>
-    <div style="font-size:12px;font-weight:600;margin-bottom:4px">센서 위치 <span class="f-auto">(창가·출입문 쪽을 지정하면 일사·외풍 분석이 붙어요. "분석 제외"는 평균에서 빼요)</span></div>
-    ${order.length ? `<div class="f-pos-grid">${order.map(m=>`<div class="f-pos ${m.pos==='창가'?'win':m.pos==='출입문 쪽'?'door':''} ${m.excluded?'ex':''}"><b>${escHtml(m.n)} <span class="f-auto">${escHtml(m.sp)}${m.broken?' · 고장':''}</span></b><select data-k="${escAttr(m.k)}" onchange="fSavePos(this.dataset.k, this.value)">${F_POS.map(x=>`<option ${m.pos===x?'selected':''}>${x}</option>`).join('')}</select></div>`).join('')}</div>` : '<div class="f-auto">온습도 데이터를 올리면 센서 목록이 나와요</div>'}
+    <div style="font-size:12px;font-weight:600;margin-bottom:4px">센서 위치 <span class="f-auto">(창가·출입문 쪽·구석 등을 지정하면 온도가 치우치는 이유가 분석과 CS 근거에 붙어요. "분석 제외"는 평균에서 빼요)</span></div>
+    ${order.length ? `<div class="f-pos-grid">${order.map(m=>{ const opts = fPosList(); if(!opts.includes(m.pos)) opts.splice(opts.length-1, 0, m.pos);
+      const note = fPosNote(m.pos,'hot') || fPosNote(m.pos,'cold');
+      return `<div class="f-pos ${m.pos==='창가'?'win':m.pos==='출입문 쪽'?'door':''} ${m.excluded?'ex':''}" title="${escAttr(note)}"><b>${escHtml(m.n)} <span class="f-auto">${escHtml(m.sp)}${m.broken?' · 고장':''}</span></b><select data-k="${escAttr(m.k)}" onchange="fSavePos(this.dataset.k, this.value)">${opts.map(x=>`<option ${m.pos===x?'selected':''}>${escHtml(x)}</option>`).join('')}</select></div>`; }).join('')}</div>` : '<div class="f-auto">온습도 데이터를 올리면 센서 목록이 나와요</div>'}
+    <div class="row" style="gap:6px;margin-top:8px">
+      <input type="text" id="fp-new" placeholder="위치 직접 추가 (예: 계단 옆, 2층)" style="width:240px" onkeydown="if(event.key==='Enter')fAddPos()">
+      <button class="btn btn-sm" onclick="fAddPos()">+ 위치 추가</button>
+      ${Object.entries(F.posCustom||{}).filter(([id,o])=>o&&o.label).map(([id,o])=>`<span class="badge badge-mute">${escHtml(o.label)} <span style="cursor:pointer;margin-left:4px" title="목록에서 삭제" data-id="${escAttr(id)}" onclick="fDelPos(this.dataset.id)">×</span></span>`).join(' ')}
+    </div>
   </div>`;
 }
-function fSaveProfile(field, val){ if(!F.store) return; const p = F.profile[F.store] = F.profile[F.store] || {}; p[field] = val; focusProfileRef.child(F.store).child(field).set(val).catch(()=>{}); renderFocusTab(); }
+function fAddPos(){
+  const inp = document.getElementById('fp-new'), label = inp.value.trim();
+  if(!label){ inp.focus(); return; }
+  if(fPosList().includes(label)){ alert('이미 있는 위치예요'); return; }
+  const ref = focusPosRef.push(); F.posCustom[ref.key] = { label };
+  ref.set({ label, by:getUserName(false)||'', at:new Date().toISOString() }).catch(()=>{});
+  inp.value = ''; fRenderSoon();
+}
+function fDelPos(id){ const o = F.posCustom[id]; if(!o || !confirm(`'${o.label}' 위치를 목록에서 지울까요? (이미 지정한 센서는 그대로 남아요)`)) return; delete F.posCustom[id]; focusPosRef.child(id).remove().catch(()=>{}); fRenderSoon(); }
+// 입력칸 change/blur 중에 화면을 바로 다시 그리면 DOM이 엉켜서, 한 박자 뒤에 그림
+let fRenderTimer = null;
+function fRenderSoon(){ clearTimeout(fRenderTimer); fRenderTimer = setTimeout(()=>renderFocusTab(), 0); }
+function fSaveProfile(field, val){ if(!F.store) return; const p = F.profile[F.store] = F.profile[F.store] || {}; p[field] = val; focusProfileRef.child(F.store).child(field).set(val).catch(()=>{}); fRenderSoon(); }
 function fToggleStructSp(k, sp){
   if(!F.store) return; const p = F.profile[F.store] = F.profile[F.store] || {}; p.structSp = p.structSp || {}; const m = p.structSp[k] = p.structSp[k] || {};
   const sk = safeKeyStr(sp);
   if(m[sk]){ delete m[sk]; focusProfileRef.child(F.store).child('structSp').child(k).child(sk).remove().catch(()=>{}); }
   else { m[sk] = sp; focusProfileRef.child(F.store).child('structSp').child(k).child(sk).set(sp).catch(()=>{}); }
-  renderFocusTab();
+  fRenderSoon();
 }
-function fClearStructSp(k){ if(!F.store) return; const p = F.profile[F.store] || {}; if(p.structSp) delete p.structSp[k]; focusProfileRef.child(F.store).child('structSp').child(k).remove().catch(()=>{}); renderFocusTab(); }
-function fSaveStruct(k, on){ if(!F.store) return; const p = F.profile[F.store] = F.profile[F.store] || {}; p.struct = p.struct || {}; p.struct[k] = !!on; focusProfileRef.child(F.store).child('struct').child(k).set(!!on).catch(()=>{}); renderFocusTab(); }
+function fClearStructSp(k){ if(!F.store) return; const p = F.profile[F.store] || {}; if(p.structSp) delete p.structSp[k]; focusProfileRef.child(F.store).child('structSp').child(k).remove().catch(()=>{}); fRenderSoon(); }
+function fSaveStruct(k, on){ if(!F.store) return; const p = F.profile[F.store] = F.profile[F.store] || {}; p.struct = p.struct || {}; p.struct[k] = !!on; focusProfileRef.child(F.store).child('struct').child(k).set(!!on).catch(()=>{}); fRenderSoon(); }
 function fAddStruct(){
   const inp = document.getElementById('fs-new'), label = inp.value.trim(), eff = document.getElementById('fs-eff').value;
   if(!label){ inp.focus(); return; }
@@ -4453,14 +4489,14 @@ function fAddStruct(){
   const ref = focusStructRef.push();
   F.structCustom[ref.key] = { label, effect:eff };
   ref.set({ label, effect:eff, by:getUserName(false)||'', at:new Date().toISOString() }).catch(()=>{});
-  if(F.store) fSaveStruct('c_'+ref.key, true); else renderFocusTab();
+  if(F.store) fSaveStruct('c_'+ref.key, true); else fRenderSoon();
 }
 function fDelStruct(id){
   const o = F.structCustom[id]; if(!o) return;
   if(!confirm(`'${o.label}' 요인을 목록에서 지울까요? (모든 지점에서 사라져요)`)) return;
-  delete F.structCustom[id]; focusStructRef.child(id).remove().catch(()=>{}); renderFocusTab();
+  delete F.structCustom[id]; focusStructRef.child(id).remove().catch(()=>{}); fRenderSoon();
 }
-function fSavePos(k, pos){ if(!F.store) return; const p = F.profile[F.store] = F.profile[F.store] || {}; p.sensorPos = p.sensorPos || {}; p.sensorPos[k] = pos; focusProfileRef.child(F.store).child('sensorPos').child(k).set(pos).catch(()=>{}); renderFocusTab(); }
+function fSavePos(k, pos){ if(!F.store) return; const p = F.profile[F.store] = F.profile[F.store] || {}; p.sensorPos = p.sensorPos || {}; p.sensorPos[k] = pos; focusProfileRef.child(F.store).child('sensorPos').child(k).set(pos).catch(()=>{}); fRenderSoon(); }
 
 // ---------- 현장·CS 기록 ----------
 function fFillForm(){
@@ -4604,6 +4640,8 @@ function fEvidence(r, A){
         if(cold && doorStruct && (edge.m.pos==='출입문 쪽' || local>=1.5)) cause = ' 출입문 외풍 유입 구조가 확인된 지점이라 외풍 영향 가능성이 커요.';
         if(otherF.length) cause += ` ${otherF.map(([k,l])=>l).join(', ')}도 확인된 지점이에요.`;
         if(hot && edge.m.pos==='창가' && wc && wc.k==='sun') cause = ' 맑은 날 창가 센서라 일사 영향 가능성이 커요.';
+        const posNote = local>=1.5 && !['창가','출입문 쪽'].includes(edge.m.pos) ? fPosNote(edge.m.pos, cold?'cold':'hot') : '';
+        if(posNote) cause += ` ${fSn(edge.m.n)}는 ${posNote}.`;
         const warn = badCmd.length ? ` 단, 같은 시각 ${cold?'냉방':'난방'} ON 명령이 ${badCmd.length}건 있어서 구조 탓으로 답하기 전에 제어(동기화·모드 설정)부터 확인해야 해요.` : failed.length ? ` 단, 실행 안 된 제어 명령이 ${failed.length}건 있어 연결 상태도 확인이 필요해요.` : '';
         verdict = (level+localTxt ? level+localTxt+'.' : '') + cause + warn;
         draft = `${mmdd(r.date)} ${hour}시 ${sp} 평균 실내온도는 ${f1(avg)}°C로, ` + (diff==null ? '측정됐습니다.' : Math.abs(diff)<0.8 ? `평소 같은 시간대(${f1(usual)}°C)와 비슷한 수준이었습니다.` : `평소 같은 시간대(${f1(usual)}°C)보다 ${f1(Math.abs(diff))}°C ${cold?'낮았습니다':'높았습니다'}.`) +
@@ -4612,6 +4650,7 @@ function fEvidence(r, A){
           (cold && doorStruct ? (()=>{ const ks = F_DOOR_KEYS.filter(has); const tips = { doorGap:'문풍지·도어클로저 점검', noAirCurtain:'에어커튼 사용', openDoor:'출입문 개폐 최소화', counterNearDoor:'카운터 쪽 에어컨 풍향·설정온도 조정', strongWind:'바람막이(방풍) 설치' };
             return `\n현장 점검에서 출입문 쪽 구조(${F_STRUCT.filter(([k])=>ks.includes(k)).map(([k,l])=>l).join(', ')})가 확인되어, 출입문 주변으로 바깥 냉기가 들어오는 구조적 영향으로 판단됩니다. ${ks.map(k=>tips[k]).join(', ')} 등을 함께 검토해 주시면 체감 온도 개선에 도움이 됩니다.`; })() : '') +
           (otherF.length ? `\n이 밖에 ${otherF.map(([k,l])=>l).join(', ')} 요인도 확인되어 체감 온도에 영향을 줄 수 있습니다.` : '') +
+          (posNote ? `\n해당 센서는 ${{'구석·막힌 공간':'공기 흐름이 적은 구석 위치라 '+(hot?'열이 모이기 쉬운 곳입니다. 서큘레이터 등으로 공기 순환을 보완하면 도움이 됩니다.':'에어컨 바람이 잘 닿지 않는 곳입니다. 풍향 조정이나 서큘레이터로 공기 순환을 보완하면 도움이 됩니다.'), '에어컨 바로 아래':'에어컨 바람을 직접 받는 위치라 실제 체감보다 '+(hot?'높게':'낮게')+' 측정될 수 있습니다.', '벽 쪽(외벽)':'외벽 쪽에 있어 바깥 기온의 영향을 받아 '+(cold?'낮게':'높게')+' 측정될 수 있습니다.', '주방':'주방에 있어 조리 기구 열의 영향을 받습니다.'}[edge.m.pos] || posNote+'.'}` : '') +
           (hot && edge.m.pos==='창가' && wc && wc.k==='sun' ? `\n해당 위치는 창가로, 맑은 날 햇빛 영향으로 주변보다 온도가 높게 나타납니다. 블라인드 사용을 함께 검토해 주세요.` : '');
         if(badCmd.length) draft = '';
       } else verdict = '온도 불만 건이 아니라서 그 시각 온도와 제어 기록을 붙였어요.';
@@ -4701,6 +4740,7 @@ function initFocus(){
   });
   focusProfileRef.on('value', snap=>{ F.profile = snap.val() || {}; fRerender(); });
   focusStructRef.on('value', snap=>{ F.structCustom = snap.val() || {}; fRerender(); });
+  focusPosRef.on('value', snap=>{ F.posCustom = snap.val() || {}; fRerender(); });
   focusRecRef.on('value', snap=>{ F.records = snap.val() || {}; fRerender(); });
   document.addEventListener('focusout', ()=>{ setTimeout(()=>{ if(F.pending && !fIsEditing() && document.getElementById('focus-form').style.display==='none') fRerender(); }, 0); });
 }
