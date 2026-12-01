@@ -282,12 +282,16 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:#888}
     <div class="row" style="justify-content:space-between;margin-bottom:6px">
       <div class="setting-label" style="margin:0">🏷 브랜드 · 지점</div>
       <span class="row" style="gap:6px">
-        <input type="text" id="focus-add-name" list="focus-add-suggest" placeholder="지점 추가: 예) 할리스 세로수길점" style="width:240px" onkeydown="if(event.key==='Enter')fAddStoreFromInput()">
+        <input type="text" id="focus-add-name" list="focus-add-suggest" placeholder="지점 또는 그룹 추가: 예) 롯데GRS 리프" style="width:260px" onkeydown="if(event.key==='Enter')fAddStoreFromInput()">
         <datalist id="focus-add-suggest"></datalist>
         <button class="btn btn-sm" onclick="fAddStoreFromInput()">+ 지점 추가</button>
       </span>
     </div>
     <div id="focus-brands" class="row" style="margin-bottom:8px"></div>
+    <div class="row" style="margin-bottom:8px;gap:6px">
+      <input type="text" id="focus-store-q" placeholder="🔍 지점 검색 (예: 신림, 구월)" style="width:220px" oninput="fRenderChips()" onkeydown="if(event.key==='Enter'){const b=document.querySelector('#focus-stores .f-chip');if(b)b.click();}">
+      <span id="focus-subs" class="row" style="gap:4px"></span>
+    </div>
     <div id="focus-stores" class="row"></div>
   </div>
 
@@ -405,7 +409,10 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:#888}
   <div class="card">
     <div class="row" style="justify-content:space-between;margin-bottom:4px">
       <div class="setting-label">📍 매장 위치 (외기 온도용)</div>
-      <label style="font-size:12px;color:var(--text2)"><input type="checkbox" id="loc-need-only" onchange="renderStoreLocations()" checked> 확인 안 된 매장만</label>
+      <span class="row" style="gap:10px">
+        <input type="text" id="loc-search" placeholder="매장 검색 (예: 세로수길)" style="width:200px" oninput="renderStoreLocations()">
+        <label style="font-size:12px;color:var(--text2)"><input type="checkbox" id="loc-need-only" onchange="renderStoreLocations()" checked> 확인 안 된 매장만</label>
+      </span>
     </div>
     <div class="setting-desc">매장명에 들어 있는 지역명(예: "쌍문점" → 도봉구 쌍문동)으로 위치를 추정해 그 지역 기온을 가져와요. 시·구 단위만 맞으면 충분해요. 맞으면 그대로 "확정", 다르면 후보에서 고르거나 지역명을 검색한 뒤 "확정"을 눌러주세요. "숙대입구"처럼 역·건물 이름은 못 찾으니 "용산구"나 "청파동"처럼 구·동 이름으로 검색해주세요. 한 번 확인하면 모두에게 저장돼요.</div>
     <div id="loc-summary" style="font-size:12px;color:var(--text2);margin-bottom:6px"></div>
@@ -3447,6 +3454,7 @@ function goStoreLocation(name, ev){
   const tab = [...document.querySelectorAll('.tab')].find(b=>b.textContent.includes('설정'));
   const chk = document.getElementById('loc-need-only');
   if(chk && state.storeLoc[storeLocKey(name)]) chk.checked = false; // 이미 확정한 매장이면 전체 보기로
+  const srch = document.getElementById('loc-search'); if(srch) srch.value = name; // 그 매장만 보이게
   if(tab) tab.click();
   const inp = document.querySelector(`#loc-list input[data-k="${storeLocKey(name)}"]`);
   if(inp){
@@ -3472,6 +3480,7 @@ function knownStoreNames(){
   Object.values(state.history).forEach(h=>(h.stores||[]).forEach(x=>x.name && s.add(x.name)));
   Object.values(state.controlDaily).forEach(day=>Object.values(day||{}).forEach(r=>r.store && s.add(r.store)));
   Object.values(state.controlAttr||{}).forEach(o=>{ const pts=(o&&o.pts)||{}; const ds=Object.keys(pts).sort(); const a=pts[ds[ds.length-1]]; if(a&&a.st) s.add(a.st); });
+  if(typeof F!=='undefined') Object.values(F.stores||{}).forEach(x=>x && x.name && s.add(x.name)); // 집중 매장 분석에 추가한 지점
   return [...s].sort((a,b)=>a.localeCompare(b,'ko'));
 }
 const locSearchResults = {}; // 매장키 → [{lat,lon,label}]
@@ -3483,8 +3492,9 @@ function renderStoreLocations(){
   const cnt = { confirmed:0, need:0 };
   rows.forEach(r=>{ if(r.loc && r.loc.saved) cnt.confirmed++; else if(!r.loc || r.loc.conf==='low') cnt.need++; });
   document.getElementById('loc-summary').textContent = `매장 ${names.length}곳 · 확인됨 ${cnt.confirmed} · 추정 ${names.length-cnt.confirmed-cnt.need} · 확인 필요 ${cnt.need}`;
-  const shown = needOnly ? rows.filter(r=>!r.loc || !r.loc.saved) : rows;
-  if(!shown.length){ cont.innerHTML = `<div class="empty" style="padding:1.2rem">${names.length?'모든 매장 위치를 확인했어요':'아직 매장이 없어요. 리포트나 제어 이력을 올리면 여기에 나와요.'}</div>`; return; }
+  const q = normStore(document.getElementById('loc-search')?.value||'').toLowerCase();
+  const shown = rows.filter(r=>(!needOnly || !r.loc || !r.loc.saved) && (!q || normStore(r.n).toLowerCase().includes(q)));
+  if(!shown.length){ cont.innerHTML = `<div class="empty" style="padding:1.2rem">${q ? `"${escHtml(document.getElementById('loc-search').value)}"에 맞는 매장이 없어요${needOnly?' — "확인 안 된 매장만"을 끄면 확정한 매장도 찾아요':''}` : names.length?'모든 매장 위치를 확인했어요':'아직 매장이 없어요. 리포트나 제어 이력을 올리면 여기에 나와요.'}</div>`; return; }
   const g = 'display:grid;grid-template-columns:minmax(160px,1.3fr) minmax(200px,1.6fr) 90px minmax(260px,2fr);gap:8px;align-items:center';
   cont.innerHTML = (wxError?`<div style="font-size:12px;color:var(--danger);margin-bottom:6px">${escHtml(wxError)}</div>`:'') +
   `<div style="overflow-x:auto"><div style="min-width:760px">
@@ -3702,11 +3712,17 @@ async function fEnsureWeather(name, dates){
 }
 
 // ---------- 지점 ----------
-function fAddStore(name){
+// 그룹(고객사): 봇 레포트에서 묶여 나온 이름(예: '롯데GRS 리프')을 쓰고, 없으면 매장명 첫 단어
+function fGroupOf(name){ return learnedBrandMap()[name] || brandOf(name); }
+function fReportGroups(){ // 그룹 → 매장명 목록 (레포트에 한 번이라도 나온 매장)
+  const g = {}; Object.entries(learnedBrandMap()).forEach(([n,b])=>{ (g[b] = g[b] || new Set()).add(n); });
+  return g;
+}
+function fAddStore(name, group){
   name = String(name||'').trim(); if(!name) return null;
   const key = fKey(name);
   if(!F.stores[key]){
-    const rec = { name, brand:brandOf(name), at:new Date().toISOString(), by:getUserName(false)||'' };
+    const rec = { name, brand:group || fGroupOf(name), at:new Date().toISOString(), by:getUserName(false)||'' };
     F.stores[key] = rec;
     focusStoresRef.child(key).set(rec).catch(e=>console.error('집중 매장 저장 오류:', e));
   }
@@ -3714,7 +3730,17 @@ function fAddStore(name){
 }
 function fAddStoreFromInput(){
   const inp = document.getElementById('focus-add-name');
-  const key = fAddStore(inp.value);
+  const v = inp.value.trim();
+  const groups = fReportGroups();
+  const g = Object.keys(groups).find(b=>normStore(b)===normStore(v));
+  if(g){ // 그룹 이름이면 그 그룹 매장을 한꺼번에
+    const names = [...groups[g]].filter(n=>!F.stores[fKey(n)]);
+    if(!names.length){ alert(`'${g}' 그룹 매장은 이미 모두 추가돼 있어요.`); return; }
+    if(!confirm(`'${g}' 그룹 매장 ${names.length}곳을 집중 매장에 추가할까요?\n(봇 레포트에 한 번이라도 나온 매장만 들어가요. 나머지는 온습도 엑셀을 올리면 자동 추가돼요)`)) return;
+    names.forEach(n=>fAddStore(n, g));
+    inp.value = ''; F.brand = g; F.sub = ''; renderFocusTab(); return;
+  }
+  const key = fAddStore(v);
   if(!key){ inp.focus(); return; }
   inp.value = '';
   fSelectStore(key);
@@ -3726,7 +3752,18 @@ function fRemoveStore(){
   delete F.stores[F.store]; F.store = null;
   renderFocusTab();
 }
-function fSelectBrand(b){ F.brand = b; const first = Object.entries(F.stores).filter(([k,s])=>s.brand===b).sort((a,c)=>a[1].name.localeCompare(c[1].name,'ko'))[0]; fSelectStore(first ? first[0] : null); }
+function fChangeGroup(){
+  if(!F.store) return;
+  const cur = F.stores[F.store].brand;
+  const all = [...new Set([...Object.keys(fReportGroups()), ...Object.values(F.stores).map(s=>s.brand)])].sort((a,b)=>a.localeCompare(b,'ko'));
+  const v = (prompt(`'${fStoreName()}'의 그룹 이름을 입력하세요.\n지금 있는 그룹: ${all.join(', ')}`, cur)||'').trim();
+  if(!v || v===cur) return;
+  F.stores[F.store].brand = v; F.brand = v;
+  focusStoresRef.child(F.store).child('brand').set(v).catch(()=>{});
+  renderFocusTab();
+}
+function fSelectSub(s){ F.sub = F.sub===s ? '' : s; fRenderChips(); }
+function fSelectBrand(b){ F.brand = b; F.sub = ''; const first = Object.entries(F.stores).filter(([k,s])=>s.brand===b).sort((a,c)=>a[1].name.localeCompare(c[1].name,'ko'))[0]; fSelectStore(first ? first[0] : null); }
 async function fSelectStore(key){
   F.store = key; F.editing = null;
   if(key && F.stores[key]) F.brand = F.stores[key].brand;
@@ -3943,7 +3980,7 @@ function fBotDetail(date){
   });
   return out;
 }
-function fRecordsList(){ return Object.entries(F.records[F.store]||{}).map(([id,r])=>({ id, ...r })).sort((a,b)=>((b.date||'')+pad2(b.hour??0)).localeCompare((a.date||'')+pad2(a.hour??0)) || (b.at||'').localeCompare(a.at||'')); }
+function fRecordsList(){ return Object.entries(F.records[F.store]||{}).filter(([id,r])=>r).map(([id,r])=>({ id, ...r, actions: Array.isArray(r.actions) ? r.actions.filter(Boolean) : Object.values(r.actions||{}) })).sort((a,b)=>((b.date||'')+pad2(b.hour??0)).localeCompare((a.date||'')+pad2(a.hour??0)) || (b.at||'').localeCompare(a.at||'')); }
 
 function fInsights(A){
   const out = [], struct = fProfile().struct || {};
@@ -4012,22 +4049,42 @@ function fWindowStats(A){
 }
 
 // ---------- 그리기 ----------
-function renderFocusTab(){
-  if(!document.getElementById('focus-brands')) return;
-  // 브랜드·지점 칩
+// 브랜드(그룹)·지점 칩 + 지점 검색 + 그룹 안 브랜드별 좁히기
+function fRenderChips(){
   const stores = Object.entries(F.stores);
   const brands = {};
   stores.forEach(([k,s])=>{ (brands[s.brand] = brands[s.brand] || []).push([k,s]); });
   if(F.store && !F.stores[F.store]) F.store = null;
   if(!F.brand || !brands[F.brand]) F.brand = F.store ? F.stores[F.store].brand : (Object.keys(brands)[0]||null);
+  const q = normStore(document.getElementById('focus-store-q')?.value||'').toLowerCase();
   document.getElementById('focus-brands').innerHTML = Object.keys(brands).length
-    ? Object.keys(brands).sort((a,b)=>a.localeCompare(b,'ko')).map(b=>`<button class="f-chip ${b===F.brand?'on':''}" data-b="${escAttr(b)}" onclick="fSelectBrand(this.dataset.b)">${escHtml(b)}<small>${brands[b].length}곳</small></button>`).join('')
-    : '<span style="font-size:12px;color:var(--text3)">아직 집중 매장이 없어요. 위에서 지점을 추가하거나, 온습도 엑셀을 올리면 장소명으로 자동 추가돼요.</span>';
-  const inBrand = (brands[F.brand]||[]).sort((a,b)=>a[1].name.localeCompare(b[1].name,'ko'));
-  document.getElementById('focus-stores').innerHTML = inBrand.map(([k,s])=>`<button class="f-chip ${k===F.store?'on':''}" data-k="${escAttr(k)}" onclick="fSelectStore(this.dataset.k)">${escHtml(fShortName(s.name))}</button>`).join('') +
-    (F.store ? `<span style="font-size:12px;color:var(--text3);margin-left:6px">${escHtml(fStoreName())}</span><button class="btn btn-sm" style="margin-left:auto;color:var(--text3)" onclick="fRemoveStore()">목록에서 빼기</button>` : (inBrand.length?'<span style="font-size:12px;color:var(--text3)">지점을 고르세요</span>':''));
+    ? Object.keys(brands).sort((a,b)=>a.localeCompare(b,'ko')).map(b=>`<button class="f-chip ${b===F.brand&&!q?'on':''}" data-b="${escAttr(b)}" onclick="document.getElementById('focus-store-q').value='';fSelectBrand(this.dataset.b)">${escHtml(b)}<small>${brands[b].length}곳</small></button>`).join('')
+    : '<span style="font-size:12px;color:var(--text3)">아직 집중 매장이 없어요. 위에 지점이나 그룹(예: 롯데GRS 리프)을 추가하거나, 온습도 엑셀을 올리면 장소명으로 자동 추가돼요.</span>';
+  let list = q ? stores.filter(([k,s])=>normStore(s.name).toLowerCase().includes(q) || normStore(s.brand).toLowerCase().includes(q)) : (brands[F.brand]||[]);
+  // 그룹 안에 브랜드가 여러 개면(롯데리아·엔제리너스·크리스피크림도넛) 좁히기 칩
+  const subsEl = document.getElementById('focus-subs');
+  const subs = {}; list.forEach(([k,s])=>{ const b = brandOf(s.name); subs[b] = (subs[b]||0)+1; });
+  if(!q && Object.keys(subs).length>1){
+    if(F.sub && !subs[F.sub]) F.sub = '';
+    subsEl.innerHTML = Object.entries(subs).sort((a,b)=>b[1]-a[1]).map(([b,n])=>`<button class="f-chip ${F.sub===b?'on':''}" style="padding:3px 10px;font-size:12px" data-s="${escAttr(b)}" onclick="fSelectSub(this.dataset.s)">${escHtml(b)}<small>${n}</small></button>`).join('');
+    if(F.sub) list = list.filter(([k,s])=>brandOf(s.name)===F.sub);
+  } else subsEl.innerHTML = '';
+  list = list.slice().sort((a,b)=>a[1].name.localeCompare(b[1].name,'ko'));
+  const recCount = k=>Object.keys(F.records[k]||{}).length;
+  document.getElementById('focus-stores').innerHTML =
+    (list.length ? list.map(([k,s])=>`<button class="f-chip ${k===F.store?'on':''}" data-k="${escAttr(k)}" onclick="fSelectStore(this.dataset.k)" title="${escAttr(s.name+' · '+s.brand)}">${escHtml(q||Object.keys(subs).length>1 ? s.name : fShortName(s.name))}${q?`<small>${escHtml(s.brand)}</small>`:''}${recCount(k)?`<small>기록 ${recCount(k)}</small>`:''}</button>`).join('') : (q?'<span style="font-size:12px;color:var(--text3)">검색 결과가 없어요</span>':'')) +
+    (F.store ? `<span style="flex-basis:100%;height:0"></span><span style="font-size:12px;color:var(--text2)">선택: <b>${escHtml(fStoreName())}</b> · 그룹 ${escHtml(F.stores[F.store].brand)}</span><button class="btn btn-sm" onclick="fChangeGroup()">그룹 변경</button><button class="btn btn-sm" style="color:var(--text3)" onclick="fRemoveStore()">목록에서 빼기</button>` : (list.length?'<span style="font-size:12px;color:var(--text3)">지점을 고르세요</span>':''));
   const sug = document.getElementById('focus-add-suggest');
-  if(sug) sug.innerHTML = knownStoreNames().filter(n=>!F.stores[fKey(n)]).map(n=>`<option value="${escAttr(n)}">`).join('');
+  if(sug){
+    const groups = fReportGroups();
+    sug.innerHTML = Object.entries(groups).map(([g,set])=>`<option value="${escAttr(g)}">그룹 · ${set.size}곳 한꺼번에</option>`).join('') +
+      knownStoreNames().filter(n=>!F.stores[fKey(n)]).map(n=>`<option value="${escAttr(n)}">`).join('');
+  }
+}
+
+function renderFocusTab(){
+  if(!document.getElementById('focus-brands')) return;
+  fRenderChips();
 
   const show = !!F.store;
   // 업로드 카드는 지점이 없어도 보여줌 (엑셀을 올리면 지점이 자동 추가되므로)
