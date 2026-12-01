@@ -312,7 +312,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:#888}
     </div>
     <div class="drop-zone" id="focus-drop">
       <input type="file" id="focus-file" accept=".xlsx,.xls" multiple onchange="fIngestInput(this)">
-      <div class="drop-hint">① 기기별 온습도(시간별) 엑셀 ② 기기 제어 이력 엑셀 ③ CRM 상담 이력 엑셀을 한꺼번에 올려도 돼요. 파일 종류는 자동으로 구분하고, 기간이 겹치면 새 값으로 덮어써요. 봇 레포트와 날씨는 자동으로 붙어요.</div>
+      <div class="drop-hint">① 기기별 온습도(시간별) 엑셀 ② 제어 이력(관리자 페이지 제어 이력 또는 기기 이력 Device History) ③ CRM 상담 이력 엑셀을 한꺼번에 올려도 돼요. 같은 시간대는 AI 온도까지 있는 기기 이력이 우선이에요. 파일 종류는 자동으로 구분하고, 기간이 겹치면 새 값으로 덮어써요. 봇 레포트와 날씨는 자동으로 붙어요.</div>
     </div>
     <div class="status-line" id="focus-upload-status"></div>
   </div>
@@ -3817,6 +3817,7 @@ async function fSelectStore(key){
   F.store = key; F.editing = null; F.flSel = new Set();
   if(key && F.stores[key]) F.brand = F.stores[key].brand;
   try{ localStorage.setItem('focusLastStore', key||''); }catch(e){}
+  if(key){ try{ const r = JSON.parse(localStorage.getItem('focusRecent')||'[]').filter(x=>x!==key); r.unshift(key); localStorage.setItem('focusRecent', JSON.stringify(r.slice(0,10))); }catch(e){} }
   renderFocusTab();
   if(!key) return;
   await fLoadStore(key);
@@ -3890,15 +3891,16 @@ async function fIngestFiles(files){
       const cols = Object.keys(rows[0]);
       if(cols.includes('센서명')) parsed.push({ kind:'sensor', rows, name:file.name });
       else if(cols.includes('컨트롤러명')) parsed.push({ kind:'control', rows, name:file.name });
+      else if(cols.includes('slaveName') && cols.includes('createdAt')) parsed.push({ kind:'devhist', rows, name:file.name });
       else if(cols.includes('상담 내용') && cols.includes('고객명')) parsed.push({ kind:'crm', rows, name:file.name });
       else msgs.push(`✗ ${file.name}: 온습도(센서명 열) / 제어 이력(컨트롤러명 열) / CRM 상담 이력(상담 내용 열) 파일이 아니에요`);
     }catch(e){ msgs.push(`✗ ${file.name}: ${e.message}`); }
   }
   // 온습도 파일 먼저 (장소명으로 지점이 정해지므로)
-  const order = { sensor:0, control:1, crm:2 };
+  const order = { sensor:0, devhist:1, control:2, crm:3 };
   parsed.sort((a,b)=>order[a.kind]-order[b.kind]);
   for(const p of parsed){
-    try{ msgs.push(p.kind==='sensor' ? await fIngestSensor(p.rows, p.name) : p.kind==='control' ? await fIngestControl(p.rows, p.name) : await fIngestCrm(p.rows, p.name)); }
+    try{ msgs.push(p.kind==='sensor' ? await fIngestSensor(p.rows, p.name) : p.kind==='devhist' ? await fIngestDevHist(p.rows, p.name) : p.kind==='control' ? await fIngestControl(p.rows, p.name) : await fIngestCrm(p.rows, p.name)); }
     catch(e){ msgs.push(`✗ ${p.name}: 저장 중 오류 (${e.message})`); console.error(e); }
   }
   st.textContent = msgs.join('\n');
@@ -3940,19 +3942,71 @@ async function fIngestControl(rows, fname){
   const storeName = fileStore || fStoreName();
   if(!storeName) return `✗ ${fname}: 제어 이력 파일엔 장소명이 비어 있어요. 위에서 지점을 먼저 고른 뒤 올려주세요.`;
   const key = fAddStore(storeName);
-  const flat = {}, dates = new Set(); let n = 0;
+  await fLoadStore(key);
+  // 같은 날짜·시간대에 Device History(AI 온도까지 있는 더 자세한 기록)가 있으면 그 구간은 건너뜀
+  const dhRange = {};
+  Object.entries(F.ctl[key]||{}).forEach(([d,day])=>{ const ts = Object.values(day||{}).filter(o=>o && o.src==='dh').map(o=>o.t.slice(0,5)).sort(); if(ts.length) dhRange[d] = [ts[0], ts[ts.length-1]]; });
+  const flat = {}, dates = new Set(); let n = 0, skipped = 0;
   rows.forEach(r=>{
     const dt = fParseDT(r['일시']); if(!dt) return;
+    const hm = pad2(dt.h)+':'+pad2(dt.m);
+    if(dhRange[dt.d] && hm>=dhRange[dt.d][0] && hm<=dhRange[dt.d][1]){ skipped++; return; }
     const s = v=>v==null ? '' : String(v).trim();
     const o = { t:pad2(dt.h)+':'+pad2(dt.m), sp:s(r['공간명']), c:s(r['컨트롤러명']), by:s(r['제어자']), pw:s(r['전원']), op:s(r['작동']), mode:s(r['모드']), temp:s(r['온도']), fan:s(r['풍량']), exec:s(r['실행 여부']), run:s(r['가동 시간']) };
     if(!o.c) return;
     const rk = safeKeyStr([o.t,o.c,o.by,o.pw,o.op,o.mode,o.temp,o.fan,o.exec].join('|')).slice(0,300);
     flat[`${key}/${dt.d}/${rk}`] = o; n++; dates.add(dt.d);
   });
-  if(!n) return `✗ ${fname}: 읽을 수 있는 행이 없어요`;
-  await focusCtlRef.update(flat);
+  if(!n && !skipped) return `✗ ${fname}: 읽을 수 있는 행이 없어요`;
+  if(n) await focusCtlRef.update(flat);
   const ds = [...dates].sort();
-  return `✓ 제어 이력: ${storeName} · ${n}건 · ${ds.map(fMd).join(', ')}` + (fileStore ? '' : ' (장소명이 비어 있어 선택한 지점에 저장)');
+  const span = ds.length>4 ? `${fMd(ds[0])}~${fMd(ds[ds.length-1])} 중 ${ds.length}일` : ds.map(fMd).join(', ');
+  return `✓ 제어 이력: ${storeName} · ${n}건${ds.length?' · '+span:''}` + (skipped ? ` · Device History가 있는 구간 ${skipped}건은 건너뜀` : '') + (fileStore ? '' : ' (장소명이 비어 있어 선택한 지점에 저장)');
+}
+
+// ---------- 기기 이력(Device History) ----------
+// 다른 관리 웹에서 받는 5일치 이력. AI가 설정한 온도, 동기화 계정의 상태 기록, 층까지 있다. 장소명 대신 storeId만 있어서
+// 처음 올릴 때 선택한 지점에 storeId를 연결해 두고, 다음부턴 storeId로 자동 매칭한다.
+// 같은 날짜는 이 파일이 우선: 날짜별로 교체하되 파일 시작 전/끝난 뒤의 기존 기록은 남긴다.
+const F_DH_MODE = { H:'난방', C:'냉방', A:'자동', D:'제습', F:'송풍', W:'송풍' };
+const F_DH_WIND = { 0:'자동', 1:'약풍', 2:'중풍', 3:'강풍', 4:'자동' };
+async function fIngestDevHist(rows, fname){
+  const sid = String((rows.find(r=>r.storeId!=null && r.storeId!=='')||{}).storeId||'').trim();
+  let key = sid ? Object.keys(F.stores).find(k=>String(F.stores[k].storeId||'')===sid) : null;
+  let linked = false;
+  if(!key){
+    if(!F.store) return `✗ ${fname}: 이 파일엔 장소명이 없어요 (매장 번호 ${sid||'?'}). 위에서 지점을 먼저 고른 뒤 올려주세요. 한 번 올리면 다음부턴 자동으로 연결돼요.`;
+    key = F.store;
+    if(sid){ F.stores[key].storeId = sid; focusStoresRef.child(key).child('storeId').set(sid).catch(()=>{}); linked = true; }
+  }
+  await fLoadStore(key);
+  const name = F.stores[key].name;
+  const list = rows.map(r=>({ r, dt:fParseDT(r.createdAt), raw:String(r.createdAt||'') })).filter(x=>x.dt && x.r.slaveName).sort((a,b)=>a.raw.localeCompare(b.raw));
+  if(!list.length) return `✗ ${fname}: 읽을 수 있는 행이 없어요`;
+  const lastManual = {}, byDate = {}; let n = 0, ai = 0, sync = 0;
+  list.forEach(({ r, dt, raw })=>{
+    const c = String(r.slaveName).trim(), user = String(r.userName||'').trim();
+    const isAI = +r.isAutoMode===1, isSync = /동기화/.test(user);
+    // 동기화 계정은 상태를 다시 기록할 뿐이라, AI 중이면 AI로, 아니면 마지막으로 직접 조작한 사람으로 본다
+    let by = user;
+    if(isAI) by = '자동모드'; else if(isSync) by = lastManual[c] || '동기화 계정';
+    if(!isAI && !isSync) lastManual[c] = user;
+    const sec = (raw.match(/\d{1,2}:\d{2}:(\d{2})/)||[])[1];
+    const o = { t:pad2(dt.h)+':'+pad2(dt.m)+(sec?':'+sec:''), sp:String(r.spaceName||'').trim(), fl:String(r.floor||'').trim(), c, by,
+      pw: (r.hasPower==null || r.hasPower==='') ? '끊김' : '정상', op: +r.power===1 ? 'ON' : 'OFF', mode: F_DH_MODE[r.mode] || String(r.mode||''),
+      temp: r.temp==null ? '' : String(r.temp), fan: F_DH_WIND[r.wind] || String(r.wind??''), exec: +r.isActivated===0 ? '미실행' : '실행',
+      ai: isAI, sync: isSync, src:'dh' };
+    const rk = safeKeyStr(String(r.remoconOrderId||'')+'_'+o.t+'_'+c).slice(0,200);
+    (byDate[dt.d] = byDate[dt.d] || {})[rk] = o; n++; if(isAI) ai++; if(isSync) sync++;
+  });
+  const dates = Object.keys(byDate).sort(), upd = {};
+  dates.forEach(d=>{
+    const day = byDate[d], ts = Object.values(day).map(o=>o.t).sort(), a = ts[0].slice(0,5), b = ts[ts.length-1].slice(0,5);
+    Object.entries((F.ctl[key]||{})[d]||{}).forEach(([k,o])=>{ if(o && o.src!=='dh' && (o.t.slice(0,5)<a || o.t.slice(0,5)>b)) day[k] = o; });
+    upd[`${key}/${d}`] = day;
+  });
+  await focusCtlRef.update(upd);
+  return `✓ 기기 이력: ${name} · ${n}건 (AI 제어 ${ai} · 동기화 기록 ${sync}) · ${fMd(dates[0])}~${fMd(dates[dates.length-1])}` + (linked ? ` · 매장 번호 ${sid}를 이 지점에 연결했어요` : '');
 }
 
 // ---------- CRM 상담 이력 ----------
@@ -4031,9 +4085,9 @@ function fIntervals(from, to){
       const temp = parseFloat(r.temp), tv = isNaN(temp) ? null : temp;
       if(r.op==='ON'){
         const p = open[r.c];
-        if(p && p.mode===r.mode && p.temp===tv && p.fan===r.fan) return;
+        if(p && p.mode===r.mode && p.temp===tv && p.fan===r.fan && !!p.ai===!!r.ai) return;
         close(r.c, m);
-        open[r.c] = { date, c:r.c, sp:r.sp, mode:r.mode, temp:tv, fan:r.fan, by:r.by, s:m };
+        open[r.c] = { date, c:r.c, sp:r.sp, mode:r.mode, temp:tv, fan:r.fan, by:r.by, ai:!!r.ai, s:m };
       } else if(r.op==='OFF') close(r.c, m);
     });
     Object.keys(open).forEach(c=>close(c, 24*60));
@@ -4174,6 +4228,7 @@ function fWho(by, storeName){
   const b = String(by||'');
   if(/스케줄/.test(b)) return '스케줄';
   if(/자동|AI/i.test(b)) return 'AI';
+  if(/동기화/.test(b)) return '동기화';
   if(/관리자/.test(b)) return '관리자';
   if(normStore(b)===normStore(storeName)) return '매장 계정';
   return '개인 계정';
@@ -4200,7 +4255,7 @@ function fPatternGroups(A, scope){
       // 영업시간과 겹친 분만 센다
       let mins = 0; op.hours.forEach(h=>{ const a = Math.max(iv.s, h*60), b = Math.min(iv.e, h*60+60); if(b>a) mins += b-a; });
       if(!mins) return;
-      const set = iv.temp==null ? (/AI/i.test(iv.mode) ? '자동 AI' : iv.mode) : `${iv.mode} ${iv.temp}°C${iv.fan && iv.fan!=='-' ? ' '+iv.fan : ''}`;
+      const set = iv.temp==null ? (/AI/i.test(iv.mode) ? '자동 AI' : iv.mode) : `${iv.ai?'AI ':''}${iv.mode} ${iv.temp}°C${iv.fan && iv.fan!=='-' ? ' '+iv.fan : ''}`;
       g.set[set] = (g.set[set]||0) + mins;
       const who = fWho(iv.by, store); g.who[who] = (g.who[who]||0) + mins;
     });
@@ -4281,8 +4336,22 @@ function fRenderChips(){
   } else subsEl.innerHTML = '';
   list = list.slice().sort((a,b)=>a[1].name.localeCompare(b[1].name,'ko'));
   const recCount = k=>Object.keys(F.records[k]||{}).length;
+  // 지점이 많으면(12곳 초과) 칩 대신 브랜드별 드롭다운 + 최근 본 지점만 (전체 펼치기로 칩 보기)
+  const many = list.length > 12 && !q && !F.chipsAll;
+  if(many){
+    let recent = []; try{ recent = JSON.parse(localStorage.getItem('focusRecent')||'[]'); }catch(e){}
+    const inList = new Set(list.map(([k])=>k));
+    recent = recent.filter(k=>inList.has(k)).slice(0,6);
+    const bySub = {}; list.forEach(([k,s])=>{ (bySub[brandOf(s.name)] = bySub[brandOf(s.name)] || []).push([k,s]); });
+    document.getElementById('focus-stores').innerHTML =
+      `<select style="min-width:240px;max-width:100%" onchange="if(this.value)fSelectStore(this.value)"><option value="">지점 선택 (${list.length}곳)</option>${Object.entries(bySub).sort((a,b)=>b[1].length-a[1].length).map(([b,arr])=>`<optgroup label="${escAttr(b)} (${arr.length})">${arr.map(([k,s])=>`<option value="${escAttr(k)}" ${k===F.store?'selected':''}>${escHtml(fShortName(s.name))}${recCount(k)?` · 기록 ${recCount(k)}`:''}</option>`).join('')}</optgroup>`).join('')}</select>` +
+      (recent.length ? `<span style="font-size:12px;color:var(--text3);margin-left:6px">최근</span>${recent.map(k=>{ const s = F.stores[k]; return `<button class="f-chip ${k===F.store?'on':''}" style="padding:3px 10px;font-size:12px" data-k="${escAttr(k)}" onclick="fSelectStore(this.dataset.k)">${escHtml(s.name)}</button>`; }).join('')}` : '') +
+      `<button class="btn btn-sm" style="margin-left:auto" onclick="F.chipsAll=true;fRenderChips()">전체 펼치기</button>` +
+      (F.store ? `<span style="flex-basis:100%;height:0"></span><span style="font-size:12px;color:var(--text2)">선택: <b>${escHtml(fStoreName())}</b> · 그룹 ${escHtml(F.stores[F.store].brand)}</span><button class="btn btn-sm" onclick="fChangeGroup()">그룹 변경</button><button class="btn btn-sm" style="color:var(--text3)" onclick="fRemoveStore()">목록에서 빼기</button>` : '');
+  } else
   document.getElementById('focus-stores').innerHTML =
-    (list.length ? list.map(([k,s])=>`<button class="f-chip ${k===F.store?'on':''}" data-k="${escAttr(k)}" onclick="fSelectStore(this.dataset.k)" title="${escAttr(s.name+' · '+s.brand)}">${escHtml(q||Object.keys(subs).length>1 ? s.name : fShortName(s.name))}${q?`<small>${escHtml(s.brand)}</small>`:''}${recCount(k)?`<small>기록 ${recCount(k)}</small>`:''}</button>`).join('') : (q?'<span style="font-size:12px;color:var(--text3)">검색 결과가 없어요</span>':'')) +
+    (F.chipsAll && list.length > 12 && !q ? `<button class="btn btn-sm" onclick="F.chipsAll=false;fRenderChips()">접기</button>` : '') +
+    (list.length ? list.map(([k,s])=>`<button class="f-chip ${k===F.store?'on':''}" data-k="${escAttr(k)}" onclick="fSelectStore(this.dataset.k)" title="${escAttr(s.name+' · '+s.brand)}">${escHtml(q||(Object.keys(subs).length>1 && !F.sub) ? s.name : fShortName(s.name))}${q?`<small>${escHtml(s.brand)}</small>`:''}${recCount(k)?`<small>기록 ${recCount(k)}</small>`:''}</button>`).join('') : (q?'<span style="font-size:12px;color:var(--text3)">검색 결과가 없어요</span>':'')) +
     (F.store ? `<span style="flex-basis:100%;height:0"></span><span style="font-size:12px;color:var(--text2)">선택: <b>${escHtml(fStoreName())}</b> · 그룹 ${escHtml(F.stores[F.store].brand)}</span><button class="btn btn-sm" onclick="fChangeGroup()">그룹 변경</button><button class="btn btn-sm" style="color:var(--text3)" onclick="fRemoveStore()">목록에서 빼기</button>` : (list.length?'<span style="font-size:12px;color:var(--text3)">지점을 고르세요</span>':''));
   const sug = document.getElementById('focus-add-suggest');
   if(sug){
@@ -4500,7 +4569,7 @@ function renderFocusIntervals(A){
     const h0 = Math.floor(iv.s/60), h1 = Math.min(23, Math.floor((iv.e-1)/60));
     const vals = [], wx = []; const w = fWxDay(iv.date);
     for(let h=h0; h<=h1; h++){ const v = fAvg(sens.ms.map(m=>{ const s = (fSensorDays()[iv.date]||{})[m.k]; return s ? s.t[h] : null; })); if(v!=null) vals.push(v); if(w && w.t[h]!=null) wx.push(w.t[h]); }
-    const set = iv.temp==null ? (/AI/i.test(iv.mode) ? '자동 AI' : iv.mode) : `${iv.mode} ${iv.temp}°C`;
+    const set = iv.temp==null ? (/AI/i.test(iv.mode) ? '자동 AI' : iv.mode) : `${iv.ai?'AI ':''}${iv.mode} ${iv.temp}°C`;
     const gsp = sens.ms.length && sens.ms.every(m=>m.sp===sens.ms[0].sp) ? sens.ms[0].sp : iv.sp;
     const k = gsp+'|'+set+'|'+sens.label;
     const g = groups[k] = groups[k] || { sp:gsp, set, mode:iv.mode, temp:iv.temp, label:sens.label, min:0, n:0, vals:[], wx:[], ctrls:new Set(), list:[] };
@@ -4788,7 +4857,7 @@ function fEvidence(r, A){
       if(hot && edge.m.pos==='창가' && wc) facts.push(`그날 날씨 ${wc.label} — 창가 센서는 맑은 날 일사로 온도가 올라가요`);
       const exHere = Object.values(meta).filter(m=>m.sp===sp && m.excluded);
       if(exHere.length) facts.push(`${exHere.map(m=>m.n).join(', ')}: 고장·분석 제외 구역이라 평균에서 뺐어요`);
-      ivNow.forEach(iv=>facts.push(`그 시각 ${iv.c}: ${iv.mode} ${iv.temp!=null?iv.temp+'°C':''} ${iv.fan||''} 가동 중 (${fHm(iv.s)}~${fHm(iv.e)}, ${iv.by})`));
+      ivNow.forEach(iv=>facts.push(`그 시각 ${iv.c}: ${iv.ai?'AI ':''}${iv.mode} ${iv.temp!=null?iv.temp+'°C':''} ${iv.fan||''} 가동 중 (${fHm(iv.s)}~${fHm(iv.e)}, ${iv.by})`));
       const badCmd = ctlNear.filter(c=>c.op==='ON' && ((cold && c.mode==='냉방') || (hot && c.mode==='난방')));
       const failed = ctlNear.filter(c=>c.exec==='미실행');
       if(ctlNear.length) facts.push(`앞뒤 1시간 제어 ${ctlNear.length}건${badCmd.length?` · ${cold?'냉방':'난방'} ON 명령 ${badCmd.length}건`:''}${failed.length?` · 미실행 ${failed.length}건`:''}`);
