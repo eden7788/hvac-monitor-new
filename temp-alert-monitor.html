@@ -4018,10 +4018,11 @@ async function fIngestCrm(rows, fname){
 
 // ---------- 분석 ----------
 // 제어 이력 → 컨트롤러별 가동 구간 (실행된 명령만). 같은 설정이 반복되면 이어붙이고, 20분 미만 구간은 버림
-function fIntervals(){
+function fIntervals(from, to){
+  from = from || F.from; to = to || F.to;
   const out = [];
   Object.entries(fCtlDays()).forEach(([date, day])=>{
-    if(date<F.from || date>F.to) return;
+    if(date<from || date>to) return;
     const rows = Object.values(day||{}).filter(r=>r.exec!=='미실행').sort((a,b)=>a.t.localeCompare(b.t));
     const open = {};
     const close = (c, endMin)=>{ const iv = open[c]; if(!iv) return; iv.e = endMin; if(iv.e-iv.s>=20) out.push(iv); delete open[c]; };
@@ -4167,6 +4168,96 @@ function fWindowStats(A, keys, hours){
   return { win:sel, rows, perSum, sun:by('sun'), cloud:by('cloud'), rain:by('rain') };
 }
 
+// ---------- 운영 패턴 요약 ----------
+// 날마다 (날씨 × 영업시간 평균 외기 5°C 구간)으로 묶고, 그 조건에서 주로 쓴 설정·누가 조작했는지·공간별 평균 온도를 문장으로.
+function fWho(by, storeName){
+  const b = String(by||'');
+  if(/스케줄/.test(b)) return '스케줄';
+  if(/자동|AI/i.test(b)) return 'AI';
+  if(/관리자/.test(b)) return '관리자';
+  if(normStore(b)===normStore(storeName)) return '매장 계정';
+  return '개인 계정';
+}
+function fPatternGroups(A, scope){
+  const days = scope==='range' ? A.allDates : Object.keys(fSensorDays()).sort().slice(-180);
+  if(!days.length) return [];
+  const ivs = fIntervals(days[0], days[days.length-1]);
+  const op = A.op, store = fStoreName();
+  const groups = {};
+  days.forEach(d=>{
+    const c = fWxClass(d), w = fWxDay(d);
+    if(!c || !w) return;
+    const ot = fAvg(op.hours.map(h=>w.t[h]));
+    if(ot==null) return;
+    const band = Math.floor(ot/5)*5;
+    const key = c.k+'|'+band;
+    const g = groups[key] = groups[key] || { wx:c, band, days:[], out:[], sp:{}, set:{}, who:{}, ctlDays:0 };
+    g.days.push(d); g.out.push(ot);
+    A.spaces.forEach(sp=>{ if(fSpaceAllExcluded(A.meta, sp)) return; op.hours.forEach(h=>{ const v = fSpaceVal(A.meta, sp, d, h); if(v!=null) (g.sp[sp] = g.sp[sp] || []).push(v); }); });
+    const dayIv = ivs.filter(iv=>iv.date===d);
+    if(Object.keys(fCtlDays()[d]||{}).length) g.ctlDays++;
+    dayIv.forEach(iv=>{
+      // 영업시간과 겹친 분만 센다
+      let mins = 0; op.hours.forEach(h=>{ const a = Math.max(iv.s, h*60), b = Math.min(iv.e, h*60+60); if(b>a) mins += b-a; });
+      if(!mins) return;
+      const set = iv.temp==null ? (/AI/i.test(iv.mode) ? '자동 AI' : iv.mode) : `${iv.mode} ${iv.temp}°C${iv.fan && iv.fan!=='-' ? ' '+iv.fan : ''}`;
+      g.set[set] = (g.set[set]||0) + mins;
+      const who = fWho(iv.by, store); g.who[who] = (g.who[who]||0) + mins;
+    });
+  });
+  const order = { sun:0, mid:1, cloud:2, rain:3 };
+  return Object.values(groups).sort((a,b)=>(order[a.wx.k]-order[b.wx.k]) || (b.band-a.band));
+}
+function fPatternSentence(g, sps){
+  const n = g.days.length;
+  const DAY = { sun:'맑은 날', mid:'구름 조금 낀 날', cloud:'흐린 날', rain:'비·눈 온 날' };
+  const cond = `${DAY[g.wx.k]}, 외기 ${g.band}~${g.band+5}°C일 때(${n}일)`;
+  const tot = Object.values(g.set).reduce((a,b)=>a+b,0);
+  let ctl = '';
+  if(tot){
+    const top = Object.entries(g.set).sort((a,b)=>b[1]-a[1]);
+    const whoTop = Object.entries(g.who).sort((a,b)=>b[1]-a[1])[0];
+    ctl = `주로 ${top[0][0]} 설정으로 운영했고(가동의 ${Math.round(top[0][1]/tot*100)}%${top[1]?`, 다음은 ${top[1][0]}`:''}) 대부분 ${whoTop[0]}에서 조작했어요. `;
+  } else ctl = g.ctlDays ? '영업시간 중 20분 넘게 가동한 기록이 없었어요. ' : '이 날들은 제어 이력이 없어서 설정은 알 수 없어요. ';
+  const temps = sps.filter(s=>g.sp[s] && g.sp[s].length).map(s=>`${s} ${f1(fAvg(g.sp[s]))}°C`).join(' · ');
+  return `${cond} ${ctl}${temps?`영업시간 평균은 ${temps}로 유지됐어요.`:''}`;
+}
+function fSetPatternScope(s){ F.patScope = s; renderFocusTab(); }
+function renderFocusPatterns(A){
+  const scope = F.patScope || 'all';
+  const groups = fPatternGroups(A, scope);
+  const sps = A.spaces.filter(s=>!fSpaceAllExcluded(A.meta, s));
+  F.lastPatterns = groups.filter(g=>g.days.length>=2).map(g=>fPatternSentence(g, sps));
+  const head = `<div class="row" style="justify-content:space-between;margin-bottom:4px"><div class="setting-label" style="margin:0">🧠 운영 패턴 요약 (자동)</div>
+    <span class="row" style="gap:4px">${[['all','쌓인 데이터 전체'],['range','선택 기간만']].map(([k,l])=>`<button class="f-chip ${scope===k?'on':''}" style="padding:3px 10px;font-size:12px" onclick="fSetPatternScope('${k}')">${l}</button>`).join('')}</span></div>
+    <div class="setting-desc">날씨(맑음·흐림·비)와 영업시간 평균 외기(5°C 구간)가 비슷한 날끼리 묶어서, 그 조건에서 주로 쓴 설정과 실제 유지 온도를 정리해요. 2일 이상 모인 조건만 문장으로 만들고, 데이터가 쌓일수록 정확해져요.</div>`;
+  if(!groups.length) return `<div class="card">${head}<div class="empty" style="padding:1rem">${storeLocation(fStoreName()) ? '날씨가 붙은 날이 아직 없어요. 잠시 후 다시 보거나, 데이터를 더 올려주세요.' : '날씨가 있어야 패턴을 묶을 수 있어요. 설정 → 매장 위치에서 이 지점 위치를 확정해주세요.'}</div></div>`;
+  const good = groups.filter(g=>g.days.length>=2);
+  const rows = groups.map(g=>{
+    const tot = Object.values(g.set).reduce((a,b)=>a+b,0);
+    const top = Object.entries(g.set).sort((a,b)=>b[1]-a[1]).slice(0,2);
+    const who = Object.entries(g.who).sort((a,b)=>b[1]-a[1]).slice(0,2);
+    return `<tr style="${g.days.length<2?'opacity:.6':''}"><td class="l"><b>${g.wx.label}</b> · 외기 ${g.band}~${g.band+5}°C</td><td>${g.days.length}일<br><span class="f-auto">${g.days.slice(-3).map(mmdd).join(', ')}${g.days.length>3?' …':''}</span></td>
+      <td class="l">${top.length ? top.map(([s,m])=>`${escHtml(s)} <span class="f-auto">${Math.round(m/tot*100)}%</span>`).join('<br>') : `<span class="f-auto">${g.ctlDays?'가동 기록 없음':'제어 이력 없음'}</span>`}</td>
+      <td>${who.length ? who.map(([w,m])=>`${escHtml(w)} <span class="f-auto">${Math.round(m/tot*100)}%</span>`).join('<br>') : '-'}</td>
+      ${sps.map(s=>`<td>${g.sp[s]&&g.sp[s].length?f1(fAvg(g.sp[s]))+'°':'-'}</td>`).join('')}<td>${f1(fAvg(g.out))}°</td></tr>`;
+  }).join('');
+  // 조건끼리 비교 한 줄: 같은 외기 구간에서 맑음 vs 흐림/비
+  const cmp = [];
+  const byBand = {}; good.forEach(g=>{ (byBand[g.band] = byBand[g.band] || []).push(g); });
+  Object.values(byBand).forEach(list=>{
+    const sun = list.find(g=>g.wx.k==='sun'), other = list.find(g=>g.wx.k==='cloud' || g.wx.k==='rain');
+    if(!sun || !other) return;
+    sps.forEach(s=>{ const a = sun.sp[s] && fAvg(sun.sp[s]), b = other.sp[s] && fAvg(other.sp[s]); if(a!=null && b!=null && Math.abs(a-b)>=1) cmp.push(`외기 ${sun.band}~${sun.band+5}°C에서 ${s}는 ${other.wx.k==='rain'?'비·눈 온':'흐린'} 날이 맑은 날보다 ${f1(Math.abs(a-b))}°C ${b<a?'낮았':'높았'}어요`); });
+  });
+  return `<div class="card">${head}
+    ${good.length ? `<ul class="f-ins" style="margin-bottom:10px">${good.map(g=>`<li><span class="badge badge-info">${g.wx.label}</span><span>${escHtml(fPatternSentence(g, sps))}</span></li>`).join('')}${cmp.map(c=>`<li><span class="badge badge-warn">날씨 차이</span><span>${escHtml(c)}</span></li>`).join('')}</ul>` : '<div class="f-auto" style="margin-bottom:8px">아직 같은 조건으로 2일 이상 모인 날이 없어요. 아래 표는 참고용이에요.</div>'}
+    <details ${good.length?'':'open'}><summary style="cursor:pointer;font-size:12px;color:var(--text2)">조건별 표 보기</summary>
+    <div class="f-scroll"><table class="f-tbl" style="margin-top:6px"><thead><tr><th class="l">조건</th><th>일수</th><th class="l">주로 쓴 설정 (영업시간 가동 비중)</th><th>조작</th>${sps.map(s=>`<th>${escHtml(s)}</th>`).join('')}<th>외기</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="f-auto" style="margin-top:4px">흐리게 보이는 줄은 1일뿐이라 패턴 문장에서 뺐어요. 조작: 매장 계정 / 개인 계정 / AI / 스케줄 / 관리자.</div></details>
+  </div>`;
+}
+
 // ---------- 그리기 ----------
 // 브랜드(그룹)·지점 칩 + 지점 검색 + 그룹 안 브랜드별 좁히기
 function fRenderChips(){
@@ -4233,7 +4324,7 @@ function renderFocusTab(){
 
   const A = fAnalyze();
   F.lastA = A;
-  cont.innerHTML = renderFocusSummary(A) + renderFocusWeeksCard(A) + renderFocusChart(A) + renderFocusSlots(A) + renderFocusDaily(A) + renderFocusIntervals(A) + renderFocusHeat(A) + renderFocusWindow(A);
+  cont.innerHTML = renderFocusSummary(A) + renderFocusPatterns(A) + renderFocusWeeksCard(A) + renderFocusChart(A) + renderFocusSlots(A) + renderFocusDaily(A) + renderFocusIntervals(A) + renderFocusHeat(A) + renderFocusWindow(A);
   prof.innerHTML = renderFocusProfile(A.meta);
   renderFocusRecords(A);
   fDrawChart(A);
@@ -4796,6 +4887,7 @@ function fCopySlack(){
   const strip = h=>String(h).replace(/<br>/g,' / ').replace(/<[^>]+>/g,'').replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'");
   const lines = [`*[집중 매장] ${fStoreName()} · ${fMd(F.from)}~${fMd(F.to)}*`];
   lines.push('영업시간 평균: ' + A.spaces.filter(s=>!fSpaceAllExcluded(A.meta,s)).map(s=>`${s} ${f1(A.opMean[s])}°C`).join(' / '));
+  (F.lastPatterns||[]).forEach(s=>lines.push('• [운영 패턴] '+s));
   ins.forEach(i=>lines.push(`• [${i.tag}] ${strip(i.html)}`));
   const open = fRecordsList().flatMap(r=>(r.actions||[]).filter(a=>a.status!=='완료').map(a=>`  - (${a.status}) ${a.text}`));
   if(open.length){ lines.push('미완료 후속 조치:'); open.forEach(l=>lines.push(l)); }
