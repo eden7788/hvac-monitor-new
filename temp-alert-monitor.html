@@ -3814,7 +3814,7 @@ function fChangeGroup(){
 function fSelectSub(s){ F.sub = F.sub===s ? '' : s; fRenderChips(); }
 function fSelectBrand(b){ F.brand = b; F.sub = ''; const first = Object.entries(F.stores).filter(([k,s])=>s.brand===b).sort((a,c)=>a[1].name.localeCompare(c[1].name,'ko'))[0]; fSelectStore(first ? first[0] : null); }
 async function fSelectStore(key){
-  F.store = key; F.editing = null;
+  F.store = key; F.editing = null; F.flSel = new Set();
   if(key && F.stores[key]) F.brand = F.stores[key].brand;
   try{ localStorage.setItem('focusLastStore', key||''); }catch(e){}
   renderFocusTab();
@@ -4510,7 +4510,12 @@ function renderFocusProfile(meta){
     ${order.length ? `<div class="f-pos-grid">${order.map(m=>{ const opts = fPosList(); if(!opts.includes(m.pos)) opts.splice(opts.length-1, 0, m.pos);
       const note = fPosNote(m.pos,'hot') || fPosNote(m.pos,'cold');
       return `<div class="f-pos ${m.pos==='창가'?'win':m.pos==='출입문 쪽'?'door':''} ${m.excluded?'ex':''}" title="${escAttr(note)}"><b>${escHtml(m.n)} <span class="f-auto">${escHtml(m.sp0)}${m.broken?' · 고장':''}</span></b><div style="display:flex;gap:4px"><select data-k="${escAttr(m.k)}" onchange="fSaveFloor(this.dataset.k, this.value)" style="width:58px;flex:none" title="층">${['',...F_FLOORS].map(f=>`<option value="${f}" ${m.floor===f?'selected':''}>${f||'층'}</option>`).join('')}</select><select data-k="${escAttr(m.k)}" onchange="fSavePos(this.dataset.k, this.value)">${opts.map(x=>`<option ${m.pos===x?'selected':''}>${escHtml(x)}</option>`).join('')}</select></div></div>`; }).join('')}</div>
-    <div class="row" style="gap:6px;margin-top:6px;font-size:12px;color:var(--text2)">층 일괄 지정: 공간 <select id="fl-sp">${[...new Set(order.map(m=>m.sp0))].map(s=>`<option>${escHtml(s)}</option>`).join('')}</select> → <select id="fl-fl">${F_FLOORS.map(f=>`<option>${f}</option>`).join('')}</select><button class="btn btn-sm" onclick="fBulkFloor()">적용</button><span class="f-auto">층을 지정하면 '1F 홀', '2F 홀'처럼 공간이 나뉘어 모든 분석에 반영돼요. 엑셀에 층이 없어도 이 설정이 계속 쓰여요.</span></div>` : '<div class="f-auto">온습도 데이터를 올리면 센서 목록이 나와요</div>'}
+    <div style="margin-top:8px;border:1px solid var(--border);border-radius:6px;padding:8px 10px;background:var(--surface2)">
+      <div style="font-size:12px;font-weight:600;margin-bottom:4px">층 일괄 지정 <span class="f-auto">센서를 여러 개 고른 뒤 층을 정하고 적용하세요. 층을 지정하면 '1F 홀'·'2F 홀'처럼 공간이 나뉘어 모든 분석에 반영되고, 엑셀에 층이 없어도 이 설정이 계속 쓰여요.</span></div>
+      ${[...new Set(order.map(m=>m.sp0))].map(sp0=>{ const ms = order.filter(m=>m.sp0===sp0); const sel = F.flSel||new Set(); const all = ms.every(m=>sel.has(m.k));
+        return `<div class="row" style="gap:4px;margin-top:4px"><b style="font-size:12px;min-width:56px">${escHtml(sp0)}</b><button class="btn btn-sm" style="padding:2px 8px" data-sp="${escAttr(sp0)}" onclick="fFlSelSpace(this.dataset.sp)">${all?'해제':'전체'}</button>${ms.map(m=>`<button class="f-chip ${sel.has(m.k)?'on':''}" style="padding:2px 9px;font-size:12px" data-k="${escAttr(m.k)}" onclick="fFlToggle(this.dataset.k)">${escHtml(m.n)}<small>${m.floor?escHtml(m.floor):'층 없음'}</small></button>`).join('')}</div>`; }).join('')}
+      <div class="row" style="gap:6px;margin-top:8px;font-size:12px">선택 ${(F.flSel||new Set()).size}개 → <select id="fl-fl"><option value="">층 지우기</option>${F_FLOORS.map(f=>`<option ${f==='1F'?'selected':''}>${f}</option>`).join('')}</select><button class="btn btn-sm btn-primary" onclick="fBulkFloor()" ${(F.flSel||new Set()).size?'':'disabled'}>적용</button><button class="btn btn-sm" onclick="F.flSel=new Set();fRenderSoon()">선택 해제</button></div>
+    </div>` : '<div class="f-auto">온습도 데이터를 올리면 센서 목록이 나와요</div>'}
     <div class="row" style="gap:6px;margin-top:8px">
       <input type="text" id="fp-new" placeholder="위치 직접 추가 (예: 계단 옆, 2층)" style="width:240px" onkeydown="if(event.key==='Enter')fAddPos()">
       <button class="btn btn-sm" onclick="fAddPos()">+ 위치 추가</button>
@@ -4533,8 +4538,9 @@ function fRenderSoon(){ clearTimeout(fRenderTimer); fRenderTimer = setTimeout(()
 function fSaveFloor(k, f){ if(!F.store) return; const p = F.profile[F.store] = F.profile[F.store] || {}; p.sensorFloor = p.sensorFloor || {};
   if(f){ p.sensorFloor[k] = f; focusProfileRef.child(F.store).child('sensorFloor').child(k).set(f).catch(()=>{}); } else { delete p.sensorFloor[k]; focusProfileRef.child(F.store).child('sensorFloor').child(k).remove().catch(()=>{}); }
   fRenderSoon(); }
-function fBulkFloor(){ const sp = document.getElementById('fl-sp').value, f = document.getElementById('fl-fl').value; const meta = fSensorMeta();
-  Object.values(meta).filter(m=>m.sp0===sp).forEach(m=>fSaveFloor(m.k, f)); }
+function fFlToggle(k){ F.flSel = F.flSel || new Set(); if(F.flSel.has(k)) F.flSel.delete(k); else F.flSel.add(k); fRenderSoon(); }
+function fFlSelSpace(sp0){ F.flSel = F.flSel || new Set(); const ms = Object.values(fSensorMeta()).filter(m=>m.sp0===sp0); const all = ms.every(m=>F.flSel.has(m.k)); ms.forEach(m=>all ? F.flSel.delete(m.k) : F.flSel.add(m.k)); fRenderSoon(); }
+function fBulkFloor(){ const f = document.getElementById('fl-fl').value; [...(F.flSel||[])].forEach(k=>fSaveFloor(k, f)); F.flSel = new Set(); fRenderSoon(); }
 function fSaveProfile(field, val){ if(!F.store) return; const p = F.profile[F.store] = F.profile[F.store] || {}; p[field] = val; focusProfileRef.child(F.store).child(field).set(val).catch(()=>{}); fRenderSoon(); }
 function fToggleStructSp(k, sp){
   if(!F.store) return; const p = F.profile[F.store] = F.profile[F.store] || {}; p.structSp = p.structSp || {}; const m = p.structSp[k] = p.structSp[k] || {};
