@@ -3817,6 +3817,7 @@ async function fSelectStore(key){
   F.store = key; F.editing = null; F.flSel = new Set();
   if(key && F.stores[key]) F.brand = F.stores[key].brand;
   try{ localStorage.setItem('focusLastStore', key||''); }catch(e){}
+  if(key){ try{ const r = JSON.parse(localStorage.getItem('focusRecent')||'[]').filter(x=>x!==key); r.unshift(key); localStorage.setItem('focusRecent', JSON.stringify(r.slice(0,10))); }catch(e){} }
   renderFocusTab();
   if(!key) return;
   await fLoadStore(key);
@@ -4335,8 +4336,22 @@ function fRenderChips(){
   } else subsEl.innerHTML = '';
   list = list.slice().sort((a,b)=>a[1].name.localeCompare(b[1].name,'ko'));
   const recCount = k=>Object.keys(F.records[k]||{}).length;
+  // 지점이 많으면(12곳 초과) 칩 대신 브랜드별 드롭다운 + 최근 본 지점만 (전체 펼치기로 칩 보기)
+  const many = list.length > 12 && !q && !F.chipsAll;
+  if(many){
+    let recent = []; try{ recent = JSON.parse(localStorage.getItem('focusRecent')||'[]'); }catch(e){}
+    const inList = new Set(list.map(([k])=>k));
+    recent = recent.filter(k=>inList.has(k)).slice(0,6);
+    const bySub = {}; list.forEach(([k,s])=>{ (bySub[brandOf(s.name)] = bySub[brandOf(s.name)] || []).push([k,s]); });
+    document.getElementById('focus-stores').innerHTML =
+      `<select style="min-width:240px;max-width:100%" onchange="if(this.value)fSelectStore(this.value)"><option value="">지점 선택 (${list.length}곳)</option>${Object.entries(bySub).sort((a,b)=>b[1].length-a[1].length).map(([b,arr])=>`<optgroup label="${escAttr(b)} (${arr.length})">${arr.map(([k,s])=>`<option value="${escAttr(k)}" ${k===F.store?'selected':''}>${escHtml(fShortName(s.name))}${recCount(k)?` · 기록 ${recCount(k)}`:''}</option>`).join('')}</optgroup>`).join('')}</select>` +
+      (recent.length ? `<span style="font-size:12px;color:var(--text3);margin-left:6px">최근</span>${recent.map(k=>{ const s = F.stores[k]; return `<button class="f-chip ${k===F.store?'on':''}" style="padding:3px 10px;font-size:12px" data-k="${escAttr(k)}" onclick="fSelectStore(this.dataset.k)">${escHtml(s.name)}</button>`; }).join('')}` : '') +
+      `<button class="btn btn-sm" style="margin-left:auto" onclick="F.chipsAll=true;fRenderChips()">전체 펼치기</button>` +
+      (F.store ? `<span style="flex-basis:100%;height:0"></span><span style="font-size:12px;color:var(--text2)">선택: <b>${escHtml(fStoreName())}</b> · 그룹 ${escHtml(F.stores[F.store].brand)}</span><button class="btn btn-sm" onclick="fChangeGroup()">그룹 변경</button><button class="btn btn-sm" style="color:var(--text3)" onclick="fRemoveStore()">목록에서 빼기</button>` : '');
+  } else
   document.getElementById('focus-stores').innerHTML =
-    (list.length ? list.map(([k,s])=>`<button class="f-chip ${k===F.store?'on':''}" data-k="${escAttr(k)}" onclick="fSelectStore(this.dataset.k)" title="${escAttr(s.name+' · '+s.brand)}">${escHtml(q||Object.keys(subs).length>1 ? s.name : fShortName(s.name))}${q?`<small>${escHtml(s.brand)}</small>`:''}${recCount(k)?`<small>기록 ${recCount(k)}</small>`:''}</button>`).join('') : (q?'<span style="font-size:12px;color:var(--text3)">검색 결과가 없어요</span>':'')) +
+    (F.chipsAll && list.length > 12 && !q ? `<button class="btn btn-sm" onclick="F.chipsAll=false;fRenderChips()">접기</button>` : '') +
+    (list.length ? list.map(([k,s])=>`<button class="f-chip ${k===F.store?'on':''}" data-k="${escAttr(k)}" onclick="fSelectStore(this.dataset.k)" title="${escAttr(s.name+' · '+s.brand)}">${escHtml(q||(Object.keys(subs).length>1 && !F.sub) ? s.name : fShortName(s.name))}${q?`<small>${escHtml(s.brand)}</small>`:''}${recCount(k)?`<small>기록 ${recCount(k)}</small>`:''}</button>`).join('') : (q?'<span style="font-size:12px;color:var(--text3)">검색 결과가 없어요</span>':'')) +
     (F.store ? `<span style="flex-basis:100%;height:0"></span><span style="font-size:12px;color:var(--text2)">선택: <b>${escHtml(fStoreName())}</b> · 그룹 ${escHtml(F.stores[F.store].brand)}</span><button class="btn btn-sm" onclick="fChangeGroup()">그룹 변경</button><button class="btn btn-sm" style="color:var(--text3)" onclick="fRemoveStore()">목록에서 빼기</button>` : (list.length?'<span style="font-size:12px;color:var(--text3)">지점을 고르세요</span>':''));
   const sug = document.getElementById('focus-add-suggest');
   if(sug){
