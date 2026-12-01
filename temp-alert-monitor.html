@@ -3624,8 +3624,15 @@ function fShortName(name){ const b = brandOf(name); const r = String(name||'').t
 function fProfile(){ return F.profile[F.store] || {}; }
 function fOpRaw(){ const p = fProfile(); const n = (v,d)=> v===''||v==null||isNaN(+v) ? d : Math.max(0, Math.min(23, Math.round(+v))); return [n(p.opFrom,10), n(p.opTo,21)]; }
 // 끝 시각이 시작보다 같거나 빠르면(예: 0~0) 잘못 들어간 값으로 보고 기본 10~21시를 쓴다
-function fOp(){ const o = fOpRaw(); return o[1] > o[0] ? o : [10, 21]; }
-function fOpInvalid(){ const o = fOpRaw(); return !(o[1] > o[0]); }
+// 영업시간: 24시간 체크 또는 시작=끝 → 0~23시 전부, 끝<시작 → 자정 넘김(예: 18~익일 2시, 같은 날짜의 0~2시로 계산)
+function fOp(){
+  const o = fOpRaw(), p = fProfile();
+  let hours, label;
+  if(p.op24 || o[0]===o[1]){ hours = Array.from({length:24},(_,h)=>h); label = '24시간'; }
+  else if(o[1] > o[0]){ hours = []; for(let h=o[0]; h<=o[1]; h++) hours.push(h); label = `${o[0]}~${o[1]}시`; }
+  else { hours = []; for(let h=o[0]; h<=23; h++) hours.push(h); for(let h=0; h<=o[1]; h++) hours.push(h); label = `${o[0]}시~익일 ${o[1]}시`; }
+  const r = [o[0], o[1]]; r.hours = hours; r.label = label; r.is24 = hours.length===24; return r;
+}
 function fSensorDays(){ return F.sensor[F.store] || {}; }
 function fCtlDays(){ return F.ctl[F.store] || {}; }
 function fHeat(v){
@@ -4020,7 +4027,7 @@ function fAnalyze(){
   const opMean = {}, fullMean = {};
   spaces.forEach(sp=>{
     const v = [], w = [];
-    allDates.forEach(d=>{ for(let h=op[0]; h<=op[1]; h++){ const x = fSpaceVal(meta, sp, d, h); if(x!=null){ w.push(x); if(dates.includes(d)) v.push(x); } } });
+    allDates.forEach(d=>{ for(const h of op.hours){ const x = fSpaceVal(meta, sp, d, h); if(x!=null){ w.push(x); if(dates.includes(d)) v.push(x); } } });
     opMean[sp] = fAvg(v); fullMean[sp] = fAvg(w);
   });
   const slot = {};
@@ -4034,7 +4041,7 @@ function fAnalyze(){
   const daily = {};
   allDates.forEach(d=>{ daily[d] = {}; spaces.forEach(sp=>{
     const v = [], hv = [];
-    for(let h=op[0]; h<=op[1]; h++){ const x = fSpaceVal(meta, sp, d, h); if(x!=null) v.push(x); const y = fSpaceVal(meta, sp, d, h, 'h'); if(y!=null) hv.push(y); }
+    for(const h of op.hours){ const x = fSpaceVal(meta, sp, d, h); if(x!=null) v.push(x); const y = fSpaceVal(meta, sp, d, h, 'h'); if(y!=null) hv.push(y); }
     daily[d][sp] = { avg:fAvg(v), hum:fAvg(hv), hrs:v.length };
   }); });
   const intervals = fIntervals();
@@ -4074,12 +4081,12 @@ function fInsights(A){
   if(sps.length>=2){
     const so = sps.slice().sort((a,b)=>A.opMean[a]-A.opMean[b]);
     const lo = so[0], hi = so[so.length-1], gap = A.opMean[hi]-A.opMean[lo];
-    if(gap>=1.5) out.push({ lv:'warn', tag:'공간 차이', html:`영업시간(${A.op[0]}~${A.op[1]}시) 평균 ${so.map(s=>`${escHtml(s)} <b>${f1(A.opMean[s])}°C</b>`).join(', ')}. 가장 낮은 곳은 ${escHtml(lo)} (${escHtml(hi)}보다 ${f1(gap)}°C 낮음).` });
+    if(gap>=1.5) out.push({ lv:'warn', tag:'공간 차이', html:`영업시간(${A.op.label}) 평균 ${so.map(s=>`${escHtml(s)} <b>${f1(A.opMean[s])}°C</b>`).join(', ')}. 가장 낮은 곳은 ${escHtml(lo)} (${escHtml(hi)}보다 ${f1(gap)}°C 낮음).` });
   }
   fSensorOrder(A.meta).forEach(m=>{
     if(m.excluded) return;
     const v = [], s = [];
-    A.dates.forEach(d=>{ const day = fSensorDays()[d]||{}; for(let h=A.op[0]; h<=A.op[1]; h++){ const x = day[m.k] ? day[m.k].t[h] : null, y = fSpaceVal(A.meta, m.sp, d, h); if(x!=null && y!=null){ v.push(x); s.push(y); } } });
+    A.dates.forEach(d=>{ const day = fSensorDays()[d]||{}; for(const h of A.op.hours){ const x = day[m.k] ? day[m.k].t[h] : null, y = fSpaceVal(A.meta, m.sp, d, h); if(x!=null && y!=null){ v.push(x); s.push(y); } } });
     if(v.length<6) return;
     const diff = fAvg(v)-fAvg(s);
     if(Math.abs(diff)<1.5) return;
@@ -4106,7 +4113,7 @@ function fInsights(A){
   if(failDays.length) out.push({ lv:'warn', tag:'제어 실패', html:`${failDays.map(([d,c])=>`${fMd(d)} ${c}건`).join(', ')} — 연결 끊김으로 실행 안 된 제어 명령이 있어요.` });
   // 특이일: 공간별 하루 평균이 기간 평균보다 0.8°C 이상 차이 / 건조
   const fl = [];
-  A.allDates.forEach(d=>sps.forEach(s=>{ const x = A.daily[d][s]; if(!x || x.avg==null || x.hrs < (A.op[1]-A.op[0]+1)*0.8 || A.fullMean[s]==null) return; const df = x.avg-A.fullMean[s]; if(Math.abs(df)>=0.8) fl.push(`${fMd(d)} ${escHtml(s)} ${fSigned(df)}°C`); }));
+  A.allDates.forEach(d=>sps.forEach(s=>{ const x = A.daily[d][s]; if(!x || x.avg==null || x.hrs < A.op.hours.length*0.8 || A.fullMean[s]==null) return; const df = x.avg-A.fullMean[s]; if(Math.abs(df)>=0.8) fl.push(`${fMd(d)} ${escHtml(s)} ${fSigned(df)}°C`); }));
   const dry = [];
   A.allDates.forEach(d=>{ const hs = sps.map(s=>A.daily[d][s] && A.daily[d][s].hum).filter(x=>x!=null); if(hs.length && Math.min(...hs)<30) dry.push(`${fMd(d)} ${Math.round(Math.min(...hs))}%`); });
   if(fl.length || dry.length) out.push({ lv:'info', tag:'특이일', html:[fl.length?`평균과 차이 큰 날: ${fl.slice(0,6).join(' · ')}${fl.length>6?` 외 ${fl.length-6}건`:''}`:'', dry.length?`건조(습도 30% 미만): ${dry.join(' · ')}`:''].filter(Boolean).join('<br>') });
@@ -4213,7 +4220,7 @@ function renderFocusSummary(A){
   const ctlDays = Object.keys(fCtlDays()).filter(d=>d>=F.from && d<=F.to).sort();
   const wxDays = A.allDates.filter(d=>fWxDay(d)).length;
   const loc = storeLocation(fStoreName());
-  const opOut = fAvg(A.dates.flatMap(d=>{ const w = fWxDay(d); if(!w) return []; const a = []; for(let h=A.op[0]; h<=A.op[1]; h++) a.push(w.t[h]); return a; }));
+  const opOut = fAvg(A.dates.flatMap(d=>{ const w = fWxDay(d); if(!w) return []; const a = []; for(const h of A.op.hours) a.push(w.t[h]); return a; }));
   const ins = fInsights(A);
   F.lastIns = ins;
   const meta = Object.values(A.meta);
@@ -4231,7 +4238,7 @@ function renderFocusSummary(A){
     </div>
   </div>
   <div class="f-stat-grid">
-    ${sps.slice(0,3).map((s,i)=>`<div class="stat"><div class="stat-label">영업시간 평균 · ${escHtml(s)}</div><div class="stat-val" style="color:${F_COLORS[A.spaces.indexOf(s)%F_COLORS.length]}">${f1(A.opMean[s])}°C</div><div style="font-size:11px;color:var(--text3)">${A.op[0]}~${A.op[1]}시${F.wxFilter!=='all'?' · 필터 적용':''}</div></div>`).join('')}
+    ${sps.slice(0,3).map((s,i)=>`<div class="stat"><div class="stat-label">영업시간 평균 · ${escHtml(s)}</div><div class="stat-val" style="color:${F_COLORS[A.spaces.indexOf(s)%F_COLORS.length]}">${f1(A.opMean[s])}°C</div><div style="font-size:11px;color:var(--text3)">${A.op.label}${F.wxFilter!=='all'?' · 필터 적용':''}</div></div>`).join('')}
     <div class="stat"><div class="stat-label">외기 평균 (영업시간)</div><div class="stat-val" style="color:var(--text2)">${opOut==null?'-':f1(opOut)+'°C'}</div><div style="font-size:11px;color:var(--text3)">확인 포인트 ${ins.length}건</div></div>
   </div>
   <div class="card">
@@ -4249,8 +4256,8 @@ function renderFocusWeeksCard(A){
   const nm = normStore(fStoreName());
   const rows = weeks.map(w=>{
     const ds = datesBetween(w, addDays(w,6)).filter(d=>fSensorDays()[d]);
-    const cells = sps.map(sp=>{ const v = []; ds.forEach(d=>{ for(let h=op[0]; h<=op[1]; h++){ const x = fSpaceVal(meta, sp, d, h); if(x!=null) v.push(x); } }); return fAvg(v); });
-    const wx = fAvg(ds.flatMap(d=>{ const o = fWxDay(d); if(!o) return []; const a = []; for(let h=op[0]; h<=op[1]; h++) a.push(o.t[h]); return a; }));
+    const cells = sps.map(sp=>{ const v = []; ds.forEach(d=>{ for(const h of op.hours){ const x = fSpaceVal(meta, sp, d, h); if(x!=null) v.push(x); } }); return fAvg(v); });
+    const wx = fAvg(ds.flatMap(d=>{ const o = fWxDay(d); if(!o) return []; const a = []; for(const h of op.hours) a.push(o.t[h]); return a; }));
     const sun = ds.filter(d=>{ const c = fWxClass(d); return c && c.k==='sun'; }).length;
     let bot = 0; Object.values(state.history).forEach(h=>{ if(h.date>=w && h.date<=addDays(w,6)) (h.stores||[]).forEach(s=>{ if(normStore(s.name)===nm) bot += s.count||0; }); });
     const cs = fRecordsList().filter(r=>r.type==='CS' && r.date>=w && r.date<=addDays(w,6)).length;
@@ -4269,7 +4276,7 @@ function renderFocusWeeksCard(A){
 function renderFocusChart(A){
   return `<div class="card">
     <div class="setting-label">📈 공간별 온도 추이</div>
-    <div class="setting-desc">시간별 공간 평균이에요. 회색 띠는 영업시간(${A.op[0]}~${A.op[1]}시), 점선은 외기, 빨간 표시는 CS 기록 시각이에요.</div>
+    <div class="setting-desc">시간별 공간 평균이에요. ${A.op.is24?'24시간 매장이라 영업시간 띠는 없어요':'회색 띠는 영업시간('+A.op.label+')'}, 점선은 외기, 빨간 표시는 CS 기록 시각이에요.</div>
     <div class="f-fig"><svg id="focus-chart"></svg></div>
     <div class="f-legend">${A.spaces.map((s,i)=>`<span><i style="background:${F_COLORS[i%F_COLORS.length]}"></i>${escHtml(s)}${fSpaceAllExcluded(A.meta,s)?' (분석 제외 센서만)':''}</span>`).join('')}<span><i style="background:repeating-linear-gradient(90deg,#6b6b65 0 4px,transparent 4px 7px)"></i>외기</span></div>
   </div>`;
@@ -4291,8 +4298,7 @@ function fDrawChart(A){
     const y = v=>P.t + (yMax-v)/(yMax-yMin)*(H-P.t-P.b);
     let g = '';
     days.forEach((d,i)=>{
-      const a = new Date(d+'T'+pad2(A.op[0])+':00').getTime(), b = new Date(d+'T'+pad2(A.op[1])+':59').getTime();
-      g += `<rect x="${x(a)}" y="${P.t}" width="${Math.max(0,x(b)-x(a))}" height="${H-P.t-P.b}" fill="#f0efe9"/>`;
+      if(!A.op.is24) A.op.hours.forEach(h=>{ const a = new Date(d+'T'+pad2(h)+':00').getTime(); g += `<rect x="${x(a)}" y="${P.t}" width="${Math.max(0,x(a+3600000)-x(a))+0.5}" height="${H-P.t-P.b}" fill="#f0efe9"/>`; });
       const mid = new Date(d+'T00:00').getTime();
       g += `<line x1="${x(mid)}" x2="${x(mid)}" y1="${P.t}" y2="${H-P.b}" stroke="#e0ded8"/>`;
       const every = Math.ceil(days.length/(small?4:10));
@@ -4341,12 +4347,12 @@ function renderFocusDaily(A){
     const cells = sps.map(sp=>{ const x = A.daily[d][sp]; if(!x || x.avg==null) return '<td>-</td>';
       const df = A.fullMean[sp]!=null ? x.avg-A.fullMean[sp] : 0;
       const bg = df>=0.8 ? 'var(--warn-bg)' : df<=-0.8 ? 'var(--info-bg)' : '';
-      return `<td class="c" style="background:${bg}"><b>${f1(x.avg)}°</b><small>${x.hum!=null?Math.round(x.hum)+'%':''}${Math.abs(df)>=0.8?' · '+fSigned(df):''}${x.hrs<(A.op[1]-A.op[0]+1)?` · ${x.hrs}시간`:''}</small></td>`; }).join('');
+      return `<td class="c" style="background:${bg}"><b>${f1(x.avg)}°</b><small>${x.hum!=null?Math.round(x.hum)+'%':''}${Math.abs(df)>=0.8?' · '+fSigned(df):''}${x.hrs<A.op.hours.length?` · ${x.hrs}시간`:''}</small></td>`; }).join('');
     const rc = recs.filter(r=>r.date===d);
     return `<tr><td class="l"><b>${mmdd(d)}</b> (${fWd(d)})</td><td>${c?c.label:'<span class="f-auto">-</span>'}</td><td>${tv.length?`${f1(Math.min(...tv))} / ${f1(Math.max(...tv))}°`:'<span class="f-auto">-</span>'}</td>${cells}<td>${bot.byDate[d]?`<span class="badge badge-danger">${bot.byDate[d]}건</span>`:'<span class="f-auto">-</span>'}</td><td class="l">${rc.map(r=>`<span class="badge ${r.type==='CS'?'badge-danger':r.type==='현장 점검'?'badge-info':'badge-ok'}" title="${escAttr(r.text||'')}">${escHtml(r.type)}${r.cat?' · '+escHtml(r.cat):''}</span>`).join(' ')}</td></tr>`;
   }).join('');
   return `<div class="card">
-    <div class="setting-label">📅 일별 요약 (영업시간 ${A.op[0]}~${A.op[1]}시)</div>
+    <div class="setting-label">📅 일별 요약 (영업시간 ${A.op.label})</div>
     <div class="setting-desc">기간 평균보다 0.8°C 이상 높으면 주황, 낮으면 파랑이에요. 봇 판정은 그날 레포트에서 이 지점이 잡힌 이상 건수예요.</div>
     <div class="f-scroll"><table class="f-tbl"><thead><tr><th class="l">날짜</th><th>날씨</th><th>외기 최저/최고</th>${sps.map((sp,i)=>`<th style="color:${F_COLORS[i%F_COLORS.length]}">${escHtml(sp)}</th>`).join('')}<th>봇 판정</th><th class="l">기록</th></tr></thead><tbody>${rows}</tbody></table></div>
   </div>`;
@@ -4436,8 +4442,10 @@ function renderFocusProfile(meta){
   return `<div class="card">
     <div class="setting-label">🗂 지점 프로필 · ${escHtml(fStoreName())}</div>
     <div class="setting-desc">한 번 정해두면 매주 분석과 CS 근거 카드에 계속 쓰여요. 바꾸면 바로 저장돼요.</div>
-    <div class="row" style="margin-bottom:10px;font-size:13px">영업시간 <input type="number" min="0" max="23" value="${fOpRaw()[0]}" style="width:64px" onchange="fSaveProfile('opFrom', this.value)"> 시 ~ <input type="number" min="0" max="23" value="${fOpRaw()[1]}" style="width:64px" onchange="fSaveProfile('opTo', this.value)"> 시
-      ${fOpInvalid() ? '<span class="badge badge-warn">끝 시각이 시작보다 빨라서 기본 10~21시로 계산 중이에요. 영업시간을 다시 넣어주세요</span>' : ''}</div>
+    <div class="row" style="margin-bottom:10px;font-size:13px">영업시간
+      <label style="display:flex;gap:5px;align-items:center;cursor:pointer"><input type="checkbox" ${p.op24?'checked':''} onchange="fSaveProfile('op24', this.checked)"> 24시간 영업</label>
+      ${p.op24 ? '' : `<input type="number" min="0" max="24" value="${fOpRaw()[0]}" style="width:64px" onchange="fSaveProfile('opFrom', this.value)"> 시 ~ <input type="number" min="0" max="24" value="${fOpRaw()[1]}" style="width:64px" onchange="fSaveProfile('opTo', this.value)"> 시`}
+      <span class="f-auto">계산 기준: <b>${escHtml(op.label)}</b>${!p.op24 && op.is24 ? ' (시작과 끝이 같아서 24시간으로 봤어요)' : ''}${op[1]<op[0] && !op.is24 ? ' · 자정 넘는 시간은 같은 날짜의 새벽으로 계산해요' : ''}</span></div>
     <div style="font-size:12px;font-weight:600;margin-bottom:4px">구조 요인 <span class="f-auto">(현장 점검 기록에서 체크해도 여기 반영돼요)</span></div>
     ${(()=>{ const sps = fSpaces(meta); const on = fStructList().filter(([k])=>struct[k]); if(!on.length) return '';
       return `<div style="border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-bottom:8px;background:var(--surface2)"><div class="f-auto" style="margin-bottom:4px">체크한 요인의 적용 공간 — 고르지 않으면 지점 전체예요. CS 근거에는 그 공간 요인만 붙어요.</div>${on.map(([k,label])=>{ const cur = fStructSpaces(k);
