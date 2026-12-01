@@ -3577,10 +3577,22 @@ const focusCtlRef = db.ref('/focusControl');
 const focusRecRef = db.ref('/focusRecords');
 const focusWxRef = db.ref('/focusWeather');
 
-const F = { structCustom:{}, stores:{}, profile:{}, records:{}, sensor:{}, ctl:{}, wx:{}, brand:null, store:null, from:'', to:'', wxFilter:'all',
+const F = { posCustom:{}, structCustom:{}, stores:{}, profile:{}, records:{}, sensor:{}, ctl:{}, wx:{}, brand:null, store:null, from:'', to:'', wxFilter:'all',
   listening:null, loadPromise:null, editing:null, wxError:'', pending:false, detailAsked:'' };
 const F_SLOTS = [['새벽',0,6],['오픈 준비',7,9],['오전',10,11],['점심',12,13],['오후',14,17],['저녁',18,21],['마감 후',22,23]];
-const F_POS = ['미지정','창가','출입문 쪽','중앙','카운터·주방','백룸','분석 제외'];
+// 센서 위치. 위치마다 온도가 치우치는 이유를 해석에 붙인다 (hot: 높게 나올 때, cold: 낮게 나올 때)
+const F_POS = ['미지정','창가','출입문 쪽','중앙','벽 쪽(외벽)','구석·막힌 공간','에어컨 바로 아래','카운터','주방','사무실','백룸·창고','분석 제외'];
+const F_POS_NOTE = {
+  '창가': { hot:'창가라 햇빛(일사) 영향을 받아요', cold:'창가라 유리·틈새로 냉기가 전해질 수 있어요' },
+  '출입문 쪽': { cold:'출입문 쪽이라 문이 열릴 때 바깥 공기가 들어와요' },
+  '벽 쪽(외벽)': { cold:'외벽 쪽이라 겨울에 벽에서 냉기가 전해질 수 있어요', hot:'외벽 쪽이라 여름에 벽이 달궈질 수 있어요' },
+  '구석·막힌 공간': { hot:'구석·막힌 공간이라 공기가 고여 열이 모일 수 있어요', cold:'구석·막힌 공간이라 에어컨 바람이 잘 닿지 않을 수 있어요' },
+  '에어컨 바로 아래': { hot:'에어컨 바로 아래라 난방 바람을 직접 받아 높게 나올 수 있어요', cold:'에어컨 바로 아래라 냉방 바람을 직접 받아 낮게 나올 수 있어요' },
+  '주방': { hot:'주방이라 조리 기구 열이 더해져요' }
+};
+const focusPosRef = db.ref('/focusPosCustom');
+function fPosList(){ return [...F_POS.slice(0,-1), ...Object.values(F.posCustom||{}).map(o=>o&&o.label).filter(Boolean), '분석 제외']; }
+function fPosNote(pos, dir){ const n = F_POS_NOTE[pos]; return n ? (n[dir]||'') : ''; }
 // 구조 요인: [키, 이름, 영향] — 영향 cold=춥다 쪽, hot=덥다 쪽, both=둘 다. 직접 추가한 요인은 /focusStructCustom 에 저장 (모든 지점 공통 목록)
 const F_STRUCT = [['doorGap','출입문 이격','cold'],['noAirCurtain','에어커튼 미사용','cold'],['openDoor','출입문 자주 열림','cold'],['counterNearDoor','카운터가 출입구와 가까움','cold'],['strongWind','외기(바람)가 강하게 들어옴','cold'],['windowDraft','통창·창문 틈새 바람','cold'],['highCeiling','층고가 높음','both'],['sunExposure','창가 일사(햇빛) 영향','hot'],['heatSource','열 나는 기기(주방·식기세척기 등)','hot']];
 const F_DOOR_KEYS = ['doorGap','noAirCurtain','openDoor','counterNearDoor','strongWind'];
@@ -3610,7 +3622,17 @@ function fTabActive(){ const t = document.getElementById('tab-focus'); return !!
 function fStoreName(){ return F.store && F.stores[F.store] ? F.stores[F.store].name : ''; }
 function fShortName(name){ const b = brandOf(name); const r = String(name||'').trim().slice(b.length).trim(); return r || name; }
 function fProfile(){ return F.profile[F.store] || {}; }
-function fOp(){ const p = fProfile(); const n = (v,d)=> v===''||v==null||isNaN(+v) ? d : Math.max(0, Math.min(23, +v)); return [n(p.opFrom,10), n(p.opTo,21)]; }
+function fOpRaw(){ const p = fProfile(); const n = (v,d)=> v===''||v==null||isNaN(+v) ? d : Math.max(0, Math.min(23, Math.round(+v))); return [n(p.opFrom,10), n(p.opTo,21)]; }
+// 끝 시각이 시작보다 같거나 빠르면(예: 0~0) 잘못 들어간 값으로 보고 기본 10~21시를 쓴다
+// 영업시간: 24시간 체크 또는 시작=끝 → 0~23시 전부, 끝<시작 → 자정 넘김(예: 18~익일 2시, 같은 날짜의 0~2시로 계산)
+function fOp(){
+  const o = fOpRaw(), p = fProfile();
+  let hours, label;
+  if(p.op24 || o[0]===o[1]){ hours = Array.from({length:24},(_,h)=>h); label = '24시간'; }
+  else if(o[1] > o[0]){ hours = []; for(let h=o[0]; h<=o[1]; h++) hours.push(h); label = `${o[0]}~${o[1]}시`; }
+  else { hours = []; for(let h=o[0]; h<=23; h++) hours.push(h); for(let h=0; h<=o[1]; h++) hours.push(h); label = `${o[0]}시~익일 ${o[1]}시`; }
+  const r = [o[0], o[1]]; r.hours = hours; r.label = label; r.is24 = hours.length===24; return r;
+}
 function fSensorDays(){ return F.sensor[F.store] || {}; }
 function fCtlDays(){ return F.ctl[F.store] || {}; }
 function fHeat(v){
@@ -3633,13 +3655,32 @@ function fBrokenNums(){
   return s;
 }
 function fSensorMeta(){
-  const out = {}, broken = fBrokenNums(), pos = fProfile().sensorPos || {};
-  Object.keys(fSensorDays()).sort().forEach(d=>Object.entries(fSensorDays()[d]||{}).forEach(([k,s])=>{ out[k] = { k, n:s.n, sp:s.sp }; }));
+  const out = {}, broken = fBrokenNums(), pos = fProfile().sensorPos || {}, floors = fProfile().sensorFloor || {};
+  Object.keys(fSensorDays()).sort().forEach(d=>Object.entries(fSensorDays()[d]||{}).forEach(([k,s])=>{ out[k] = { k, n:s.n, sp0:s.sp }; }));
+  // 층: 지점 프로필에서 센서별로 지정 (엑셀에 층이 없어도 이 설정대로 '1F 홀'처럼 나눔)
+  Object.values(out).forEach(m=>{ m.floor = floors[m.k] || ''; m.sp = m.floor ? m.floor+' '+m.sp0 : m.sp0; });
   Object.values(out).forEach(m=>{ m.pos = pos[m.k] || '미지정'; m.broken = broken.has(fNum(m.n)); m.excluded = m.broken || m.pos==='분석 제외'; });
   return out;
 }
 function fSensorOrder(meta){ return Object.values(meta).sort((a,b)=>((fNum(a.n)??999)-(fNum(b.n)??999)) || String(a.n).localeCompare(String(b.n),'ko')); }
-function fSpaces(meta){ const s = []; fSensorOrder(meta).forEach(m=>{ if(!s.includes(m.sp)) s.push(m.sp); }); return s; }
+const F_FLOORS = ['B2','B1','1F','2F','3F','4F','5F','6F','7F','8F','9F','10F'];
+function fFloorRank(f){ const i = F_FLOORS.indexOf(f); return i<0 ? 99 : i; }
+function fSpaces(meta){ const s = []; fSensorOrder(meta).forEach(m=>{ if(!s.includes(m.sp)) s.push(m.sp); });
+  const fl = sp=>{ const m = Object.values(meta).find(x=>x.sp===sp); return m ? fFloorRank(m.floor) : 99; };
+  return s.map((x,i)=>({x,i})).sort((a,b)=>(fl(a.x)-fl(b.x)) || (a.i-b.i)).map(o=>o.x); }
+// 글에서 층 찾기: '2층', '2F', '지하1층', 'B1' → '2F' / 'B1'
+function fFloorFromText(s){ s = String(s||''); let m = s.match(/(?:지하\s*|B)(\d)\s*(?:층|F)?/i); if(m) return 'B'+m[1]; m = s.match(/(\d{1,2})\s*(?:층|F\b|F(?=[^a-zA-Z]))/i); return m ? m[1]+'F' : ''; }
+// CS에 적힌 공간(층·공간 단어)을 이 지점 센서 공간 후보로 바꿈
+function fSpCandidates(raw, spaces){
+  raw = String(raw||'').trim(); if(!raw || raw==='전체') return [];
+  if(spaces.includes(raw)) return [raw];
+  const fl = fFloorFromText(raw) || (F_FLOORS.includes(raw.split(' ')[0]) ? raw.split(' ')[0] : '');
+  const word = raw.replace(/^(B\d|\d{1,2}F)\s*/,'').replace(/(?:지하\s*)?\d{1,2}\s*층/,'').trim();
+  let c = spaces;
+  if(fl) c = c.filter(s=>s.startsWith(fl+' '));
+  if(word) { const w = c.filter(s=>s.replace(/^(B\d|\d{1,2}F)\s+/,'')===word || s.includes(word)); if(w.length) c = w; else if(!fl) c = []; }
+  return c.length===spaces.length ? [] : c;
+}
 function fSpaceSensors(meta, sp){ const ms = Object.values(meta).filter(m=>m.sp===sp); return ms.some(m=>!m.excluded) ? ms.filter(m=>!m.excluded) : ms; }
 function fSpaceAllExcluded(meta, sp){ const ms = Object.values(meta).filter(m=>m.sp===sp); return ms.length>0 && ms.every(m=>m.excluded); }
 function fSpaceVal(meta, sp, date, h, field){
@@ -3773,7 +3814,7 @@ function fChangeGroup(){
 function fSelectSub(s){ F.sub = F.sub===s ? '' : s; fRenderChips(); }
 function fSelectBrand(b){ F.brand = b; F.sub = ''; const first = Object.entries(F.stores).filter(([k,s])=>s.brand===b).sort((a,c)=>a[1].name.localeCompare(c[1].name,'ko'))[0]; fSelectStore(first ? first[0] : null); }
 async function fSelectStore(key){
-  F.store = key; F.editing = null;
+  F.store = key; F.editing = null; F.flSel = new Set();
   if(key && F.stores[key]) F.brand = F.stores[key].brand;
   try{ localStorage.setItem('focusLastStore', key||''); }catch(e){}
   renderFocusTab();
@@ -3938,12 +3979,12 @@ function fSumm(s, n, max){
   return out.length>(max||90) ? out.slice(0,(max||90)-1)+'…' : out;
 }
 const F_SPACE_WORDS = ['홀','카운터','백룸','주방','룸','매장','사무실','창고','미팅룸','탈의실','로비','DT','드라이브'];
+// CRM 상담 글에서 층·공간 단어를 뽑아둠 (어느 센서 공간인지는 근거를 볼 때 그 지점 설정으로 맞춤)
 function fGuessSpace(text){
   const s = String(text||'');
-  const known = new Set(fSpaces(fSensorMeta()));
-  for(const w of known) if(w && s.includes(w)) return w;
-  for(const w of F_SPACE_WORDS) if(s.includes(w)) return w;
-  return '전체';
+  const fl = fFloorFromText(s);
+  const w = F_SPACE_WORDS.find(x=>s.includes(x)) || '';
+  return (fl && w) ? fl+' '+w : (fl || w || '전체');
 }
 async function fIngestCrm(rows, fname){
   const stores = Object.entries(F.stores).map(([k,s])=>({ k, n:normStore(s.name) })).sort((a,b)=>b.n.length-a.n.length);
@@ -4005,7 +4046,7 @@ function fAnalyze(){
   const opMean = {}, fullMean = {};
   spaces.forEach(sp=>{
     const v = [], w = [];
-    allDates.forEach(d=>{ for(let h=op[0]; h<=op[1]; h++){ const x = fSpaceVal(meta, sp, d, h); if(x!=null){ w.push(x); if(dates.includes(d)) v.push(x); } } });
+    allDates.forEach(d=>{ for(const h of op.hours){ const x = fSpaceVal(meta, sp, d, h); if(x!=null){ w.push(x); if(dates.includes(d)) v.push(x); } } });
     opMean[sp] = fAvg(v); fullMean[sp] = fAvg(w);
   });
   const slot = {};
@@ -4019,15 +4060,17 @@ function fAnalyze(){
   const daily = {};
   allDates.forEach(d=>{ daily[d] = {}; spaces.forEach(sp=>{
     const v = [], hv = [];
-    for(let h=op[0]; h<=op[1]; h++){ const x = fSpaceVal(meta, sp, d, h); if(x!=null) v.push(x); const y = fSpaceVal(meta, sp, d, h, 'h'); if(y!=null) hv.push(y); }
+    for(const h of op.hours){ const x = fSpaceVal(meta, sp, d, h); if(x!=null) v.push(x); const y = fSpaceVal(meta, sp, d, h, 'h'); if(y!=null) hv.push(y); }
     daily[d][sp] = { avg:fAvg(v), hum:fAvg(hv), hrs:v.length };
   }); });
   const intervals = fIntervals();
   const setSlot = {};
   spaces.forEach(sp=>{ setSlot[sp] = {}; F_SLOTS.forEach(([n])=>setSlot[sp][n] = []); });
   intervals.forEach(iv=>{
-    if(iv.temp==null || !dates.includes(iv.date) || !setSlot[iv.sp]) return;
-    for(let h=Math.floor(iv.s/60); h<=Math.min(23, Math.floor((iv.e-1)/60)); h++) setSlot[iv.sp][fSlotOf(h)].push(iv.temp);
+    if(iv.temp==null || !dates.includes(iv.date)) return;
+    const ms = fCtlSensors(meta, iv).ms, spK = ms.length && ms.every(m=>m.sp===ms[0].sp) ? ms[0].sp : (setSlot[iv.sp] ? iv.sp : null);
+    if(!spK || !setSlot[spK]) return;
+    for(let h=Math.floor(iv.s/60); h<=Math.min(23, Math.floor((iv.e-1)/60)); h++) setSlot[spK][fSlotOf(h)].push(iv.temp);
   });
   return { meta, spaces, dates, allDates, op, opMean, fullMean, slot, wxSlot, daily, intervals, setSlot };
 }
@@ -4059,12 +4102,12 @@ function fInsights(A){
   if(sps.length>=2){
     const so = sps.slice().sort((a,b)=>A.opMean[a]-A.opMean[b]);
     const lo = so[0], hi = so[so.length-1], gap = A.opMean[hi]-A.opMean[lo];
-    if(gap>=1.5) out.push({ lv:'warn', tag:'공간 차이', html:`영업시간(${A.op[0]}~${A.op[1]}시) 평균 ${so.map(s=>`${escHtml(s)} <b>${f1(A.opMean[s])}°C</b>`).join(', ')}. 가장 낮은 곳은 ${escHtml(lo)} (${escHtml(hi)}보다 ${f1(gap)}°C 낮음).` });
+    if(gap>=1.5) out.push({ lv:'warn', tag:'공간 차이', html:`영업시간(${A.op.label}) 평균 ${so.map(s=>`${escHtml(s)} <b>${f1(A.opMean[s])}°C</b>`).join(', ')}. 가장 낮은 곳은 ${escHtml(lo)} (${escHtml(hi)}보다 ${f1(gap)}°C 낮음).` });
   }
   fSensorOrder(A.meta).forEach(m=>{
     if(m.excluded) return;
     const v = [], s = [];
-    A.dates.forEach(d=>{ const day = fSensorDays()[d]||{}; for(let h=A.op[0]; h<=A.op[1]; h++){ const x = day[m.k] ? day[m.k].t[h] : null, y = fSpaceVal(A.meta, m.sp, d, h); if(x!=null && y!=null){ v.push(x); s.push(y); } } });
+    A.dates.forEach(d=>{ const day = fSensorDays()[d]||{}; for(const h of A.op.hours){ const x = day[m.k] ? day[m.k].t[h] : null, y = fSpaceVal(A.meta, m.sp, d, h); if(x!=null && y!=null){ v.push(x); s.push(y); } } });
     if(v.length<6) return;
     const diff = fAvg(v)-fAvg(s);
     if(Math.abs(diff)<1.5) return;
@@ -4072,6 +4115,7 @@ function fInsights(A){
     if(diff<0 && m.pos==='출입문 쪽' && F_DOOR_KEYS.some(k=>struct[k] && fStructApplies(k, m.sp))) link = ' <span style="color:var(--info)">↔ 출입문 쪽 · 외풍 유입 구조 (현장 점검)</span>';
     else if(diff<0 && m.pos==='창가' && struct.windowDraft) link = ' <span style="color:var(--info)">↔ 창가 · 틈새 바람 (현장 점검)</span>';
     else if(diff>0 && m.pos==='창가') link = ' <span style="color:var(--info)">↔ 창가 센서 · 일사 영향 가능 (아래 맑은 날/흐린 날 비교)</span>';
+    else if(fPosNote(m.pos, diff>0?'hot':'cold')) link = ` <span style="color:var(--info)">↔ ${escHtml(fPosNote(m.pos, diff>0?'hot':'cold'))}</span>`;
     else if(m.pos==='미지정') link = ' <span style="color:var(--text3)">· 아래 지점 프로필에서 센서 위치를 지정하면 원인을 연결해 드려요</span>';
     out.push({ lv:'warn', tag:'센서', html:`${escHtml(m.sp)} <b>${escHtml(m.n)}</b>: 영업시간에 같은 공간 평균보다 <b>${fSigned(diff)}°C</b> ${diff>0?'높게':'낮게'} 유지돼요 (평균 ${f1(fAvg(v))}°C).${link}` });
   });
@@ -4090,7 +4134,7 @@ function fInsights(A){
   if(failDays.length) out.push({ lv:'warn', tag:'제어 실패', html:`${failDays.map(([d,c])=>`${fMd(d)} ${c}건`).join(', ')} — 연결 끊김으로 실행 안 된 제어 명령이 있어요.` });
   // 특이일: 공간별 하루 평균이 기간 평균보다 0.8°C 이상 차이 / 건조
   const fl = [];
-  A.allDates.forEach(d=>sps.forEach(s=>{ const x = A.daily[d][s]; if(!x || x.avg==null || x.hrs < (A.op[1]-A.op[0]+1)*0.8 || A.fullMean[s]==null) return; const df = x.avg-A.fullMean[s]; if(Math.abs(df)>=0.8) fl.push(`${fMd(d)} ${escHtml(s)} ${fSigned(df)}°C`); }));
+  A.allDates.forEach(d=>sps.forEach(s=>{ const x = A.daily[d][s]; if(!x || x.avg==null || x.hrs < A.op.hours.length*0.8 || A.fullMean[s]==null) return; const df = x.avg-A.fullMean[s]; if(Math.abs(df)>=0.8) fl.push(`${fMd(d)} ${escHtml(s)} ${fSigned(df)}°C`); }));
   const dry = [];
   A.allDates.forEach(d=>{ const hs = sps.map(s=>A.daily[d][s] && A.daily[d][s].hum).filter(x=>x!=null); if(hs.length && Math.min(...hs)<30) dry.push(`${fMd(d)} ${Math.round(Math.min(...hs))}%`); });
   if(fl.length || dry.length) out.push({ lv:'info', tag:'특이일', html:[fl.length?`평균과 차이 큰 날: ${fl.slice(0,6).join(' · ')}${fl.length>6?` 외 ${fl.length-6}건`:''}`:'', dry.length?`건조(습도 30% 미만): ${dry.join(' · ')}`:''].filter(Boolean).join('<br>') });
@@ -4103,20 +4147,24 @@ function fInsights(A){
   return out;
 }
 
-// 창가 센서: 날짜별 낮(11~16시) 평균 vs 같은 공간 다른 센서
-function fWindowStats(A){
-  const win = fSensorOrder(A.meta).filter(m=>m.pos==='창가' && !m.broken);
-  if(!win.length) return null;
+// 센서 비교: 고른 센서들의 날짜별 평균 vs 같은 공간의 나머지 센서 평균(없으면 고르지 않은 전체 센서), 날씨별로 묶음
+// keys 없으면 창가 센서, hours 없으면 낮 11~16시
+function fWindowStats(A, keys, hours){
+  hours = hours || [11,12,13,14,15,16];
+  const sel = keys ? fSensorOrder(A.meta).filter(m=>keys.includes(m.k)) : fSensorOrder(A.meta).filter(m=>m.pos==='창가' && !m.broken);
+  if(!sel.length) return null;
+  const selKeys = sel.map(m=>m.k);
+  const need = Math.max(1, Math.ceil(hours.length*0.6));
+  const avgOf = (m, day)=>{ const v = hours.map(h=>day[m.k] ? day[m.k].t[h] : null).filter(x=>x!=null); return v.length>=need ? fAvg(v) : null; };
+  const refOf = m=>{ const same = Object.values(A.meta).filter(x=>!x.excluded && !selKeys.includes(x.k) && x.sp===m.sp); return same.length ? same : Object.values(A.meta).filter(x=>!x.excluded && !selKeys.includes(x.k)); };
   const rows = A.allDates.map(d=>{
-    const day = fSensorDays()[d]||{}; const hs = [11,12,13,14,15,16];
-    const wv = win.map(m=>{ const v = hs.map(h=>day[m.k] ? day[m.k].t[h] : null).filter(x=>x!=null); return v.length>=4 ? fAvg(v) : null; });
-    const refs = Object.values(A.meta).filter(m=>!m.excluded && m.pos!=='창가' && win.some(w=>w.sp===m.sp));
-    const rv = refs.map(m=>{ const v = hs.map(h=>day[m.k] ? day[m.k].t[h] : null).filter(x=>x!=null); return v.length>=4 ? fAvg(v) : null; }).filter(x=>x!=null);
-    const wa = fAvg(wv), ra = fAvg(rv);
-    return { d, wv, ra, gap: wa!=null && ra!=null ? wa-ra : null, wx: fWxClass(d) };
+    const day = fSensorDays()[d]||{};
+    const per = sel.map(m=>{ const v = avgOf(m, day), r = fAvg(refOf(m).map(x=>avgOf(x, day))); return { v, r, gap: v!=null && r!=null ? v-r : null }; });
+    return { d, per, wx: fWxClass(d), gap: fAvg(per.map(p=>p.gap)), ra: fAvg(per.map(p=>p.r)), wv: per.map(p=>p.v) };
   });
-  const g = k=>fAvg(rows.filter(r=>r.wx && r.wx.k===k).map(r=>r.gap));
-  return { win, rows, sun:g('sun'), cloud:g('cloud'), rain:g('rain') };
+  const by = (k, i)=>fAvg(rows.filter(r=>r.wx && r.wx.k===k).map(r=>i==null ? r.gap : r.per[i].gap));
+  const perSum = sel.map((m,i)=>({ m, sun:by('sun',i), cloud:by('cloud',i), rain:by('rain',i), ref: refOf(m).some(x=>x.sp===m.sp) ? `${m.sp} 나머지` : '다른 센서 전체' }));
+  return { win:sel, rows, perSum, sun:by('sun'), cloud:by('cloud'), rain:by('rain') };
 }
 
 // ---------- 그리기 ----------
@@ -4197,7 +4245,7 @@ function renderFocusSummary(A){
   const ctlDays = Object.keys(fCtlDays()).filter(d=>d>=F.from && d<=F.to).sort();
   const wxDays = A.allDates.filter(d=>fWxDay(d)).length;
   const loc = storeLocation(fStoreName());
-  const opOut = fAvg(A.dates.flatMap(d=>{ const w = fWxDay(d); if(!w) return []; const a = []; for(let h=A.op[0]; h<=A.op[1]; h++) a.push(w.t[h]); return a; }));
+  const opOut = fAvg(A.dates.flatMap(d=>{ const w = fWxDay(d); if(!w) return []; const a = []; for(const h of A.op.hours) a.push(w.t[h]); return a; }));
   const ins = fInsights(A);
   F.lastIns = ins;
   const meta = Object.values(A.meta);
@@ -4215,7 +4263,7 @@ function renderFocusSummary(A){
     </div>
   </div>
   <div class="f-stat-grid">
-    ${sps.slice(0,3).map((s,i)=>`<div class="stat"><div class="stat-label">영업시간 평균 · ${escHtml(s)}</div><div class="stat-val" style="color:${F_COLORS[A.spaces.indexOf(s)%F_COLORS.length]}">${f1(A.opMean[s])}°C</div><div style="font-size:11px;color:var(--text3)">${A.op[0]}~${A.op[1]}시${F.wxFilter!=='all'?' · 필터 적용':''}</div></div>`).join('')}
+    ${sps.slice(0,3).map((s,i)=>`<div class="stat"><div class="stat-label">영업시간 평균 · ${escHtml(s)}</div><div class="stat-val" style="color:${F_COLORS[A.spaces.indexOf(s)%F_COLORS.length]}">${f1(A.opMean[s])}°C</div><div style="font-size:11px;color:var(--text3)">${A.op.label}${F.wxFilter!=='all'?' · 필터 적용':''}</div></div>`).join('')}
     <div class="stat"><div class="stat-label">외기 평균 (영업시간)</div><div class="stat-val" style="color:var(--text2)">${opOut==null?'-':f1(opOut)+'°C'}</div><div style="font-size:11px;color:var(--text3)">확인 포인트 ${ins.length}건</div></div>
   </div>
   <div class="card">
@@ -4233,8 +4281,8 @@ function renderFocusWeeksCard(A){
   const nm = normStore(fStoreName());
   const rows = weeks.map(w=>{
     const ds = datesBetween(w, addDays(w,6)).filter(d=>fSensorDays()[d]);
-    const cells = sps.map(sp=>{ const v = []; ds.forEach(d=>{ for(let h=op[0]; h<=op[1]; h++){ const x = fSpaceVal(meta, sp, d, h); if(x!=null) v.push(x); } }); return fAvg(v); });
-    const wx = fAvg(ds.flatMap(d=>{ const o = fWxDay(d); if(!o) return []; const a = []; for(let h=op[0]; h<=op[1]; h++) a.push(o.t[h]); return a; }));
+    const cells = sps.map(sp=>{ const v = []; ds.forEach(d=>{ for(const h of op.hours){ const x = fSpaceVal(meta, sp, d, h); if(x!=null) v.push(x); } }); return fAvg(v); });
+    const wx = fAvg(ds.flatMap(d=>{ const o = fWxDay(d); if(!o) return []; const a = []; for(const h of op.hours) a.push(o.t[h]); return a; }));
     const sun = ds.filter(d=>{ const c = fWxClass(d); return c && c.k==='sun'; }).length;
     let bot = 0; Object.values(state.history).forEach(h=>{ if(h.date>=w && h.date<=addDays(w,6)) (h.stores||[]).forEach(s=>{ if(normStore(s.name)===nm) bot += s.count||0; }); });
     const cs = fRecordsList().filter(r=>r.type==='CS' && r.date>=w && r.date<=addDays(w,6)).length;
@@ -4253,7 +4301,7 @@ function renderFocusWeeksCard(A){
 function renderFocusChart(A){
   return `<div class="card">
     <div class="setting-label">📈 공간별 온도 추이</div>
-    <div class="setting-desc">시간별 공간 평균이에요. 회색 띠는 영업시간(${A.op[0]}~${A.op[1]}시), 점선은 외기, 빨간 표시는 CS 기록 시각이에요.</div>
+    <div class="setting-desc">시간별 공간 평균이에요. ${A.op.is24?'24시간 매장이라 영업시간 띠는 없어요':'회색 띠는 영업시간('+A.op.label+')'}, 점선은 외기, 빨간 표시는 CS 기록 시각이에요.</div>
     <div class="f-fig"><svg id="focus-chart"></svg></div>
     <div class="f-legend">${A.spaces.map((s,i)=>`<span><i style="background:${F_COLORS[i%F_COLORS.length]}"></i>${escHtml(s)}${fSpaceAllExcluded(A.meta,s)?' (분석 제외 센서만)':''}</span>`).join('')}<span><i style="background:repeating-linear-gradient(90deg,#6b6b65 0 4px,transparent 4px 7px)"></i>외기</span></div>
   </div>`;
@@ -4275,8 +4323,7 @@ function fDrawChart(A){
     const y = v=>P.t + (yMax-v)/(yMax-yMin)*(H-P.t-P.b);
     let g = '';
     days.forEach((d,i)=>{
-      const a = new Date(d+'T'+pad2(A.op[0])+':00').getTime(), b = new Date(d+'T'+pad2(A.op[1])+':59').getTime();
-      g += `<rect x="${x(a)}" y="${P.t}" width="${Math.max(0,x(b)-x(a))}" height="${H-P.t-P.b}" fill="#f0efe9"/>`;
+      if(!A.op.is24) A.op.hours.forEach(h=>{ const a = new Date(d+'T'+pad2(h)+':00').getTime(); g += `<rect x="${x(a)}" y="${P.t}" width="${Math.max(0,x(a+3600000)-x(a))+0.5}" height="${H-P.t-P.b}" fill="#f0efe9"/>`; });
       const mid = new Date(d+'T00:00').getTime();
       g += `<line x1="${x(mid)}" x2="${x(mid)}" y1="${P.t}" y2="${H-P.b}" stroke="#e0ded8"/>`;
       const every = Math.ceil(days.length/(small?4:10));
@@ -4325,12 +4372,12 @@ function renderFocusDaily(A){
     const cells = sps.map(sp=>{ const x = A.daily[d][sp]; if(!x || x.avg==null) return '<td>-</td>';
       const df = A.fullMean[sp]!=null ? x.avg-A.fullMean[sp] : 0;
       const bg = df>=0.8 ? 'var(--warn-bg)' : df<=-0.8 ? 'var(--info-bg)' : '';
-      return `<td class="c" style="background:${bg}"><b>${f1(x.avg)}°</b><small>${x.hum!=null?Math.round(x.hum)+'%':''}${Math.abs(df)>=0.8?' · '+fSigned(df):''}${x.hrs<(A.op[1]-A.op[0]+1)?` · ${x.hrs}시간`:''}</small></td>`; }).join('');
+      return `<td class="c" style="background:${bg}"><b>${f1(x.avg)}°</b><small>${x.hum!=null?Math.round(x.hum)+'%':''}${Math.abs(df)>=0.8?' · '+fSigned(df):''}${x.hrs<A.op.hours.length?` · ${x.hrs}시간`:''}</small></td>`; }).join('');
     const rc = recs.filter(r=>r.date===d);
     return `<tr><td class="l"><b>${mmdd(d)}</b> (${fWd(d)})</td><td>${c?c.label:'<span class="f-auto">-</span>'}</td><td>${tv.length?`${f1(Math.min(...tv))} / ${f1(Math.max(...tv))}°`:'<span class="f-auto">-</span>'}</td>${cells}<td>${bot.byDate[d]?`<span class="badge badge-danger">${bot.byDate[d]}건</span>`:'<span class="f-auto">-</span>'}</td><td class="l">${rc.map(r=>`<span class="badge ${r.type==='CS'?'badge-danger':r.type==='현장 점검'?'badge-info':'badge-ok'}" title="${escAttr(r.text||'')}">${escHtml(r.type)}${r.cat?' · '+escHtml(r.cat):''}</span>`).join(' ')}</td></tr>`;
   }).join('');
   return `<div class="card">
-    <div class="setting-label">📅 일별 요약 (영업시간 ${A.op[0]}~${A.op[1]}시)</div>
+    <div class="setting-label">📅 일별 요약 (영업시간 ${A.op.label})</div>
     <div class="setting-desc">기간 평균보다 0.8°C 이상 높으면 주황, 낮으면 파랑이에요. 봇 판정은 그날 레포트에서 이 지점이 잡힌 이상 건수예요.</div>
     <div class="f-scroll"><table class="f-tbl"><thead><tr><th class="l">날짜</th><th>날씨</th><th>외기 최저/최고</th>${sps.map((sp,i)=>`<th style="color:${F_COLORS[i%F_COLORS.length]}">${escHtml(sp)}</th>`).join('')}<th>봇 판정</th><th class="l">기록</th></tr></thead><tbody>${rows}</tbody></table></div>
   </div>`;
@@ -4342,10 +4389,10 @@ function fCtlSensors(meta, iv){
   const all = Object.values(meta).filter(m=>!m.excluded);
   const cn = norm(iv.c);
   if(cn){ const byName = all.filter(m=>{ const n = norm(m.n); return n && (n===cn || n.includes(cn) || cn.includes(n)); }); if(byName.length) return { ms:byName, label:byName.map(m=>m.n).join(', ') }; }
-  const sameSp = all.filter(m=>m.sp===iv.sp);
+  const sameSp = all.filter(m=>m.sp0===iv.sp || m.sp===iv.sp);
   const num = fNum(iv.c);
   if(num!=null){ const byNum = sameSp.filter(m=>fNum(m.n)===num && !norm(m.n)); if(byNum.length===1) return { ms:byNum, label:byNum[0].n }; }
-  if(sameSp.length) return { ms:sameSp, label:`${iv.sp} 평균` };
+  if(sameSp.length){ const sps = [...new Set(sameSp.map(m=>m.sp))]; return { ms:sameSp, label:`${sps.join('·')} 평균` }; }
   return { ms:all, label:'매장 전체 평균' };
 }
 function renderFocusIntervals(A){
@@ -4363,8 +4410,9 @@ function renderFocusIntervals(A){
     const vals = [], wx = []; const w = fWxDay(iv.date);
     for(let h=h0; h<=h1; h++){ const v = fAvg(sens.ms.map(m=>{ const s = (fSensorDays()[iv.date]||{})[m.k]; return s ? s.t[h] : null; })); if(v!=null) vals.push(v); if(w && w.t[h]!=null) wx.push(w.t[h]); }
     const set = iv.temp==null ? (/AI/i.test(iv.mode) ? '자동 AI' : iv.mode) : `${iv.mode} ${iv.temp}°C`;
-    const k = iv.sp+'|'+set+'|'+sens.label;
-    const g = groups[k] = groups[k] || { sp:iv.sp, set, mode:iv.mode, temp:iv.temp, label:sens.label, min:0, n:0, vals:[], wx:[], ctrls:new Set(), list:[] };
+    const gsp = sens.ms.length && sens.ms.every(m=>m.sp===sens.ms[0].sp) ? sens.ms[0].sp : iv.sp;
+    const k = gsp+'|'+set+'|'+sens.label;
+    const g = groups[k] = groups[k] || { sp:gsp, set, mode:iv.mode, temp:iv.temp, label:sens.label, min:0, n:0, vals:[], wx:[], ctrls:new Set(), list:[] };
     g.min += iv.e-iv.s; g.n++; g.vals.push(...vals); g.wx.push(...wx); g.ctrls.add(iv.c); g.list.push({ iv, v0:vals[0], v1:vals[vals.length-1] });
   });
   const rows = Object.values(groups).sort((a,b)=>b.min-a.min);
@@ -4397,20 +4445,43 @@ function renderFocusHeat(A){
   </div>`;
 }
 
+function fCmpKeys(A){
+  if(!F.cmpSel || F.cmpSel.store!==F.store){
+    let saved = null; try{ saved = JSON.parse(localStorage.getItem('focusCmp_'+F.store)||'null'); }catch(e){}
+    F.cmpSel = { store:F.store, keys: Array.isArray(saved) ? saved : fSensorOrder(A.meta).filter(m=>m.pos==='창가' && !m.broken).map(m=>m.k) };
+  }
+  return F.cmpSel.keys.filter(k=>A.meta[k]);
+}
+function fCmpToggle(k){ const ks = F.cmpSel.keys; const i = ks.indexOf(k); if(i>=0) ks.splice(i,1); else ks.push(k); try{ localStorage.setItem('focusCmp_'+F.store, JSON.stringify(ks)); }catch(e){} renderFocusTab(); }
+function fCmpPreset(kind){ const A = F.lastA; if(!A) return; const all = fSensorOrder(A.meta).filter(m=>!m.broken);
+  F.cmpSel.keys = kind==='none' ? [] : kind==='win' ? all.filter(m=>m.pos==='창가').map(m=>m.k) : all.filter(m=>m.pos===kind).map(m=>m.k);
+  try{ localStorage.setItem('focusCmp_'+F.store, JSON.stringify(F.cmpSel.keys)); }catch(e){} renderFocusTab(); }
+function fCmpHours(kind){ F.cmpHours = kind; renderFocusTab(); }
 function renderFocusWindow(A){
-  const ws = fWindowStats(A);
+  const keys = fCmpKeys(A), hk = F.cmpHours || 'day';
+  const hours = hk==='op' ? A.op.hours : hk==='all' ? Array.from({length:24},(_,h)=>h) : [11,12,13,14,15,16];
+  const hLabel = hk==='op' ? `영업시간 ${A.op.label}` : hk==='all' ? '하루 전체' : '낮 11~16시';
+  const order = fSensorOrder(A.meta);
+  const posSet = [...new Set(order.map(m=>m.pos).filter(p=>p!=='미지정' && p!=='분석 제외'))];
+  const picker = `<div class="row" style="gap:4px;margin-bottom:6px"><span style="font-size:12px;color:var(--text2);margin-right:4px">비교할 센서 (여러 개)</span>${order.map(m=>`<button class="f-chip ${keys.includes(m.k)?'on':''}" style="padding:3px 10px;font-size:12px;${m.excluded?'opacity:.55':''}" data-k="${escAttr(m.k)}" onclick="fCmpToggle(this.dataset.k)" title="${escAttr(m.sp+(m.pos!=='미지정'?' · '+m.pos:'')+(m.broken?' · 고장':''))}">${escHtml(m.n)}<small>${escHtml(m.sp)}${m.pos!=='미지정'?' · '+escHtml(m.pos):''}</small></button>`).join('')}</div>
+    <div class="row" style="gap:4px;margin-bottom:10px"><span style="font-size:12px;color:var(--text2);margin-right:4px">빠르게 고르기</span>${posSet.map(p=>`<button class="btn btn-sm" data-p="${escAttr(p)}" onclick="fCmpPreset(this.dataset.p)">${escHtml(p)} 센서</button>`).join('')}<button class="btn btn-sm" onclick="fCmpPreset('none')">선택 해제</button>
+      <span style="font-size:12px;color:var(--text2);margin:0 4px 0 12px">시간대</span>${[['day','낮 11~16시'],['op','영업시간'],['all','하루 전체']].map(([k,l])=>`<button class="f-chip ${hk===k?'on':''}" style="padding:3px 10px;font-size:12px" onclick="fCmpHours('${k}')">${l}</button>`).join('')}</div>`;
+  const ws = keys.length ? fWindowStats(A, keys, hours) : null;
   let body;
-  if(!ws) body = '<div class="empty" style="padding:1rem">아래 지점 프로필에서 창가 센서를 지정하면 맑은 날/흐린 날 비교가 나와요.</div>';
+  if(!ws) body = '<div class="empty" style="padding:1rem">위에서 비교할 센서를 골라주세요. 창가로 지정한 센서가 있으면 처음엔 그 센서가 골라져 있어요.</div>';
   else {
-    const head = `<tr><th class="l">날짜 (낮 11~16시)</th><th>날씨</th><th>운량</th>${ws.win.map(m=>`<th>${escHtml(m.n)}</th>`).join('')}<th>같은 공간 다른 센서</th><th>창가 − 다른 센서</th></tr>`;
-    const rows = ws.rows.map(r=>`<tr><td class="l"><b>${mmdd(r.d)}</b> (${fWd(r.d)})</td><td>${r.wx?r.wx.label:'<span class="f-auto">-</span>'}</td><td>${r.wx&&r.wx.cc!=null?Math.round(r.wx.cc)+'%':'-'}</td>${r.wv.map(v=>`<td>${f1(v)}°</td>`).join('')}<td>${f1(r.ra)}°</td><td style="font-weight:600;color:${r.gap!=null&&r.gap>=1?'var(--warn)':'var(--text2)'}">${fSigned(r.gap)}</td></tr>`).join('');
-    const sum = (k,label)=>`<tr style="background:var(--surface2)"><td class="l" colspan="${3+ws.win.length+1}"><b>${label} 평균 차이</b></td><td style="font-weight:600">${ws[k]==null?'<span class="f-auto">해당 날 없음</span>':fSigned(ws[k])}</td></tr>`;
-    body = `<div class="f-scroll"><table class="f-tbl"><thead>${head}</thead><tbody>${rows}${sum('sun','☀ 맑은 날')}${sum('cloud','☁ 흐린 날')}</tbody></table></div>`;
+    const head = `<tr><th class="l">날짜 (${escHtml(hLabel)})</th><th>날씨</th><th>운량</th>${ws.win.map(m=>`<th>${escHtml(m.n)}<br><span style="font-weight:400;color:var(--text3)">${escHtml(m.sp)}</span></th>`).join('')}</tr>`;
+    const rows = ws.rows.map(r=>`<tr><td class="l"><b>${mmdd(r.d)}</b> (${fWd(r.d)})</td><td>${r.wx?r.wx.label:'<span class="f-auto">-</span>'}</td><td>${r.wx&&r.wx.cc!=null?Math.round(r.wx.cc)+'%':'-'}</td>${r.per.map(p=>`<td class="c"><b>${p.v==null?'-':f1(p.v)+'°'}</b><small style="color:${p.gap!=null&&Math.abs(p.gap)>=1?'var(--warn)':'var(--text2)'}">${p.gap==null?'':'비교 '+fSigned(p.gap)}</small></td>`).join('')}</tr>`).join('');
+    const sumRow = (k,label)=>`<tr style="background:var(--surface2)"><td class="l" colspan="3"><b>${label}</b> <span class="f-auto">비교 대상과의 평균 차이</span></td>${ws.perSum.map(s=>`<td style="font-weight:600">${s[k]==null?'<span class="f-auto">해당 날 없음</span>':fSigned(s[k])+'°'}</td>`).join('')}</tr>`;
+    const effRow = `<tr style="background:var(--surface2)"><td class="l" colspan="3"><b>맑음 − 흐림</b> <span class="f-auto">1°C 넘으면 햇빛 영향 가능</span></td>${ws.perSum.map(s=>{ const e = s.sun!=null && s.cloud!=null ? s.sun-s.cloud : null; return `<td>${e==null?'<span class="f-auto">-</span>':`<b style="color:${e>=1?'var(--warn)':'var(--text2)'}">${fSigned(e)}°</b>${e>=1?'<br><span class="badge badge-warn">일사 영향</span>':''}`}</td>`; }).join('')}</tr>`;
+    const refRow = `<tr><td class="l f-auto" colspan="3">비교 대상</td>${ws.perSum.map(s=>`<td class="f-auto">${escHtml(s.ref)}</td>`).join('')}</tr>`;
+    body = `<div class="f-scroll"><table class="f-tbl"><thead>${head}</thead><tbody>${rows}${sumRow('sun','☀ 맑은 날')}${sumRow('cloud','☁ 흐린 날')}${sumRow('rain','🌧 비·눈')}${effRow}${refRow}</tbody></table></div>
+      ${!ws.rows.some(r=>r.wx) ? '<div class="f-auto" style="margin-top:4px">날씨가 아직 없어서 맑은 날/흐린 날 평균이 비어 있어요. 설정 → 매장 위치를 확정하면 채워져요.</div>' : ''}`;
   }
   return `<div class="card">
-    <div class="setting-label">☀ 창가 센서 · 맑은 날 vs 흐린 날</div>
-    <div class="setting-desc">창가 센서는 해가 들면 에어컨과 상관없이 온도가 올라가요. 맑은 날과 흐린 날의 차이가 크면 그 센서의 높은 온도는 일사 영향으로 보고 따로 판단하면 돼요.</div>
-    ${body}
+    <div class="setting-label">☀ 센서 비교 · 맑은 날 vs 흐린 날</div>
+    <div class="setting-desc">비교하고 싶은 센서를 여러 개 골라서, 날짜별 온도와 맑은 날/흐린 날 평균을 나눠 봐요. 각 센서는 같은 공간의 나머지 센서 평균과 비교해요. 맑은 날에만 유독 높으면 햇빛(일사) 영향, 날씨와 상관없이 높거나 낮으면 위치(구석·출입문 등) 영향일 가능성이 커요.</div>
+    ${picker}${body}
   </div>`;
 }
 
@@ -4420,7 +4491,10 @@ function renderFocusProfile(meta){
   return `<div class="card">
     <div class="setting-label">🗂 지점 프로필 · ${escHtml(fStoreName())}</div>
     <div class="setting-desc">한 번 정해두면 매주 분석과 CS 근거 카드에 계속 쓰여요. 바꾸면 바로 저장돼요.</div>
-    <div class="row" style="margin-bottom:10px;font-size:13px">영업시간 <input type="number" min="0" max="23" value="${op[0]}" style="width:64px" onchange="fSaveProfile('opFrom', this.value)"> 시 ~ <input type="number" min="0" max="23" value="${op[1]}" style="width:64px" onchange="fSaveProfile('opTo', this.value)"> 시</div>
+    <div class="row" style="margin-bottom:10px;font-size:13px">영업시간
+      <label style="display:flex;gap:5px;align-items:center;cursor:pointer"><input type="checkbox" ${p.op24?'checked':''} onchange="fSaveProfile('op24', this.checked)"> 24시간 영업</label>
+      ${p.op24 ? '' : `<input type="number" min="0" max="24" value="${fOpRaw()[0]}" style="width:64px" onchange="fSaveProfile('opFrom', this.value)"> 시 ~ <input type="number" min="0" max="24" value="${fOpRaw()[1]}" style="width:64px" onchange="fSaveProfile('opTo', this.value)"> 시`}
+      <span class="f-auto">계산 기준: <b>${escHtml(op.label)}</b>${!p.op24 && op.is24 ? ' (시작과 끝이 같아서 24시간으로 봤어요)' : ''}${op[1]<op[0] && !op.is24 ? ' · 자정 넘는 시간은 같은 날짜의 새벽으로 계산해요' : ''}</span></div>
     <div style="font-size:12px;font-weight:600;margin-bottom:4px">구조 요인 <span class="f-auto">(현장 점검 기록에서 체크해도 여기 반영돼요)</span></div>
     ${(()=>{ const sps = fSpaces(meta); const on = fStructList().filter(([k])=>struct[k]); if(!on.length) return '';
       return `<div style="border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-bottom:8px;background:var(--surface2)"><div class="f-auto" style="margin-bottom:4px">체크한 요인의 적용 공간 — 고르지 않으면 지점 전체예요. CS 근거에는 그 공간 요인만 붙어요.</div>${on.map(([k,label])=>{ const cur = fStructSpaces(k);
@@ -4432,20 +4506,51 @@ function renderFocusProfile(meta){
       <button class="btn btn-sm" onclick="fAddStruct()">+ 요인 추가</button>
       <span class="f-auto">추가한 요인은 모든 지점에서 고를 수 있어요</span>
     </div>
-    <div style="font-size:12px;font-weight:600;margin-bottom:4px">센서 위치 <span class="f-auto">(창가·출입문 쪽을 지정하면 일사·외풍 분석이 붙어요. "분석 제외"는 평균에서 빼요)</span></div>
-    ${order.length ? `<div class="f-pos-grid">${order.map(m=>`<div class="f-pos ${m.pos==='창가'?'win':m.pos==='출입문 쪽'?'door':''} ${m.excluded?'ex':''}"><b>${escHtml(m.n)} <span class="f-auto">${escHtml(m.sp)}${m.broken?' · 고장':''}</span></b><select data-k="${escAttr(m.k)}" onchange="fSavePos(this.dataset.k, this.value)">${F_POS.map(x=>`<option ${m.pos===x?'selected':''}>${x}</option>`).join('')}</select></div>`).join('')}</div>` : '<div class="f-auto">온습도 데이터를 올리면 센서 목록이 나와요</div>'}
+    <div style="font-size:12px;font-weight:600;margin-bottom:4px">센서 위치 <span class="f-auto">(창가·출입문 쪽·구석 등을 지정하면 온도가 치우치는 이유가 분석과 CS 근거에 붙어요. "분석 제외"는 평균에서 빼요)</span></div>
+    ${order.length ? `<div class="f-pos-grid">${order.map(m=>{ const opts = fPosList(); if(!opts.includes(m.pos)) opts.splice(opts.length-1, 0, m.pos);
+      const note = fPosNote(m.pos,'hot') || fPosNote(m.pos,'cold');
+      return `<div class="f-pos ${m.pos==='창가'?'win':m.pos==='출입문 쪽'?'door':''} ${m.excluded?'ex':''}" title="${escAttr(note)}"><b>${escHtml(m.n)} <span class="f-auto">${escHtml(m.sp0)}${m.broken?' · 고장':''}</span></b><div style="display:flex;gap:4px"><select data-k="${escAttr(m.k)}" onchange="fSaveFloor(this.dataset.k, this.value)" style="width:58px;flex:none" title="층">${['',...F_FLOORS].map(f=>`<option value="${f}" ${m.floor===f?'selected':''}>${f||'층'}</option>`).join('')}</select><select data-k="${escAttr(m.k)}" onchange="fSavePos(this.dataset.k, this.value)">${opts.map(x=>`<option ${m.pos===x?'selected':''}>${escHtml(x)}</option>`).join('')}</select></div></div>`; }).join('')}</div>
+    <div style="margin-top:8px;border:1px solid var(--border);border-radius:6px;padding:8px 10px;background:var(--surface2)">
+      <div style="font-size:12px;font-weight:600;margin-bottom:4px">층 일괄 지정 <span class="f-auto">센서를 여러 개 고른 뒤 층을 정하고 적용하세요. 층을 지정하면 '1F 홀'·'2F 홀'처럼 공간이 나뉘어 모든 분석에 반영되고, 엑셀에 층이 없어도 이 설정이 계속 쓰여요.</span></div>
+      ${[...new Set(order.map(m=>m.sp0))].map(sp0=>{ const ms = order.filter(m=>m.sp0===sp0); const sel = F.flSel||new Set(); const all = ms.every(m=>sel.has(m.k));
+        return `<div class="row" style="gap:4px;margin-top:4px"><b style="font-size:12px;min-width:56px">${escHtml(sp0)}</b><button class="btn btn-sm" style="padding:2px 8px" data-sp="${escAttr(sp0)}" onclick="fFlSelSpace(this.dataset.sp)">${all?'해제':'전체'}</button>${ms.map(m=>`<button class="f-chip ${sel.has(m.k)?'on':''}" style="padding:2px 9px;font-size:12px" data-k="${escAttr(m.k)}" onclick="fFlToggle(this.dataset.k)">${escHtml(m.n)}<small>${m.floor?escHtml(m.floor):'층 없음'}</small></button>`).join('')}</div>`; }).join('')}
+      <div class="row" style="gap:6px;margin-top:8px;font-size:12px">선택 ${(F.flSel||new Set()).size}개 → <select id="fl-fl"><option value="">층 지우기</option>${F_FLOORS.map(f=>`<option ${f==='1F'?'selected':''}>${f}</option>`).join('')}</select><button class="btn btn-sm btn-primary" onclick="fBulkFloor()" ${(F.flSel||new Set()).size?'':'disabled'}>적용</button><button class="btn btn-sm" onclick="F.flSel=new Set();fRenderSoon()">선택 해제</button></div>
+    </div>` : '<div class="f-auto">온습도 데이터를 올리면 센서 목록이 나와요</div>'}
+    <div class="row" style="gap:6px;margin-top:8px">
+      <input type="text" id="fp-new" placeholder="위치 직접 추가 (예: 계단 옆, 2층)" style="width:240px" onkeydown="if(event.key==='Enter')fAddPos()">
+      <button class="btn btn-sm" onclick="fAddPos()">+ 위치 추가</button>
+      ${Object.entries(F.posCustom||{}).filter(([id,o])=>o&&o.label).map(([id,o])=>`<span class="badge badge-mute">${escHtml(o.label)} <span style="cursor:pointer;margin-left:4px" title="목록에서 삭제" data-id="${escAttr(id)}" onclick="fDelPos(this.dataset.id)">×</span></span>`).join(' ')}
+    </div>
   </div>`;
 }
-function fSaveProfile(field, val){ if(!F.store) return; const p = F.profile[F.store] = F.profile[F.store] || {}; p[field] = val; focusProfileRef.child(F.store).child(field).set(val).catch(()=>{}); renderFocusTab(); }
+function fAddPos(){
+  const inp = document.getElementById('fp-new'), label = inp.value.trim();
+  if(!label){ inp.focus(); return; }
+  if(fPosList().includes(label)){ alert('이미 있는 위치예요'); return; }
+  const ref = focusPosRef.push(); F.posCustom[ref.key] = { label };
+  ref.set({ label, by:getUserName(false)||'', at:new Date().toISOString() }).catch(()=>{});
+  inp.value = ''; fRenderSoon();
+}
+function fDelPos(id){ const o = F.posCustom[id]; if(!o || !confirm(`'${o.label}' 위치를 목록에서 지울까요? (이미 지정한 센서는 그대로 남아요)`)) return; delete F.posCustom[id]; focusPosRef.child(id).remove().catch(()=>{}); fRenderSoon(); }
+// 입력칸 change/blur 중에 화면을 바로 다시 그리면 DOM이 엉켜서, 한 박자 뒤에 그림
+let fRenderTimer = null;
+function fRenderSoon(){ clearTimeout(fRenderTimer); fRenderTimer = setTimeout(()=>renderFocusTab(), 0); }
+function fSaveFloor(k, f){ if(!F.store) return; const p = F.profile[F.store] = F.profile[F.store] || {}; p.sensorFloor = p.sensorFloor || {};
+  if(f){ p.sensorFloor[k] = f; focusProfileRef.child(F.store).child('sensorFloor').child(k).set(f).catch(()=>{}); } else { delete p.sensorFloor[k]; focusProfileRef.child(F.store).child('sensorFloor').child(k).remove().catch(()=>{}); }
+  fRenderSoon(); }
+function fFlToggle(k){ F.flSel = F.flSel || new Set(); if(F.flSel.has(k)) F.flSel.delete(k); else F.flSel.add(k); fRenderSoon(); }
+function fFlSelSpace(sp0){ F.flSel = F.flSel || new Set(); const ms = Object.values(fSensorMeta()).filter(m=>m.sp0===sp0); const all = ms.every(m=>F.flSel.has(m.k)); ms.forEach(m=>all ? F.flSel.delete(m.k) : F.flSel.add(m.k)); fRenderSoon(); }
+function fBulkFloor(){ const f = document.getElementById('fl-fl').value; [...(F.flSel||[])].forEach(k=>fSaveFloor(k, f)); F.flSel = new Set(); fRenderSoon(); }
+function fSaveProfile(field, val){ if(!F.store) return; const p = F.profile[F.store] = F.profile[F.store] || {}; p[field] = val; focusProfileRef.child(F.store).child(field).set(val).catch(()=>{}); fRenderSoon(); }
 function fToggleStructSp(k, sp){
   if(!F.store) return; const p = F.profile[F.store] = F.profile[F.store] || {}; p.structSp = p.structSp || {}; const m = p.structSp[k] = p.structSp[k] || {};
   const sk = safeKeyStr(sp);
   if(m[sk]){ delete m[sk]; focusProfileRef.child(F.store).child('structSp').child(k).child(sk).remove().catch(()=>{}); }
   else { m[sk] = sp; focusProfileRef.child(F.store).child('structSp').child(k).child(sk).set(sp).catch(()=>{}); }
-  renderFocusTab();
+  fRenderSoon();
 }
-function fClearStructSp(k){ if(!F.store) return; const p = F.profile[F.store] || {}; if(p.structSp) delete p.structSp[k]; focusProfileRef.child(F.store).child('structSp').child(k).remove().catch(()=>{}); renderFocusTab(); }
-function fSaveStruct(k, on){ if(!F.store) return; const p = F.profile[F.store] = F.profile[F.store] || {}; p.struct = p.struct || {}; p.struct[k] = !!on; focusProfileRef.child(F.store).child('struct').child(k).set(!!on).catch(()=>{}); renderFocusTab(); }
+function fClearStructSp(k){ if(!F.store) return; const p = F.profile[F.store] || {}; if(p.structSp) delete p.structSp[k]; focusProfileRef.child(F.store).child('structSp').child(k).remove().catch(()=>{}); fRenderSoon(); }
+function fSaveStruct(k, on){ if(!F.store) return; const p = F.profile[F.store] = F.profile[F.store] || {}; p.struct = p.struct || {}; p.struct[k] = !!on; focusProfileRef.child(F.store).child('struct').child(k).set(!!on).catch(()=>{}); fRenderSoon(); }
 function fAddStruct(){
   const inp = document.getElementById('fs-new'), label = inp.value.trim(), eff = document.getElementById('fs-eff').value;
   if(!label){ inp.focus(); return; }
@@ -4453,14 +4558,14 @@ function fAddStruct(){
   const ref = focusStructRef.push();
   F.structCustom[ref.key] = { label, effect:eff };
   ref.set({ label, effect:eff, by:getUserName(false)||'', at:new Date().toISOString() }).catch(()=>{});
-  if(F.store) fSaveStruct('c_'+ref.key, true); else renderFocusTab();
+  if(F.store) fSaveStruct('c_'+ref.key, true); else fRenderSoon();
 }
 function fDelStruct(id){
   const o = F.structCustom[id]; if(!o) return;
   if(!confirm(`'${o.label}' 요인을 목록에서 지울까요? (모든 지점에서 사라져요)`)) return;
-  delete F.structCustom[id]; focusStructRef.child(id).remove().catch(()=>{}); renderFocusTab();
+  delete F.structCustom[id]; focusStructRef.child(id).remove().catch(()=>{}); fRenderSoon();
 }
-function fSavePos(k, pos){ if(!F.store) return; const p = F.profile[F.store] = F.profile[F.store] || {}; p.sensorPos = p.sensorPos || {}; p.sensorPos[k] = pos; focusProfileRef.child(F.store).child('sensorPos').child(k).set(pos).catch(()=>{}); renderFocusTab(); }
+function fSavePos(k, pos){ if(!F.store) return; const p = F.profile[F.store] = F.profile[F.store] || {}; p.sensorPos = p.sensorPos || {}; p.sensorPos[k] = pos; focusProfileRef.child(F.store).child('sensorPos').child(k).set(pos).catch(()=>{}); fRenderSoon(); }
 
 // ---------- 현장·CS 기록 ----------
 function fFillForm(){
@@ -4542,10 +4647,14 @@ function fEvidence(r, A){
   const hour = r.hour==null ? null : +r.hour;
   const cold = r.cat==='춥다', hot = r.cat==='덥다';
   const spaces = fSpaces(meta).filter(s=>!fSpaceAllExcluded(meta, s));
-  let sp = r.sp && r.sp!=='전체' && spaces.includes(r.sp) ? r.sp : null, spNote = '';
-  if(!sp && (cold||hot) && hour!=null){ // 공간을 모르면 가장 차가운(춥다)/더운(덥다) 공간 기준
-    const vs = spaces.map(s=>({ s, v:fSpaceVal(meta, s, r.date, hour) })).filter(x=>x.v!=null);
-    if(vs.length){ sp = vs.reduce((a,b)=>(cold ? b.v<a.v : b.v>a.v) ? b : a).s; spNote = r.sp && r.sp!=='전체' ? `'${r.sp}'은(는) 센서 공간에 없어서 ` : '공간을 몰라서 '; spNote += `가장 ${cold?'차가운':'더운'} 공간(${sp}) 기준으로 봤어요`; }
+  const cand = fSpCandidates(r.sp, spaces);
+  let sp = cand.length===1 ? cand[0] : null, spNote = '';
+  if(!sp && (cold||hot) && hour!=null){ // 공간이 여러 후보거나 모르면 가장 차가운(춥다)/더운(덥다) 공간 기준
+    const pool = cand.length ? cand : spaces;
+    const vs = pool.map(s=>({ s, v:fSpaceVal(meta, s, r.date, hour) })).filter(x=>x.v!=null);
+    if(vs.length){ sp = vs.reduce((a,b)=>(cold ? b.v<a.v : b.v>a.v) ? b : a).s;
+      spNote = cand.length ? `'${r.sp}'에 해당하는 공간(${cand.join('·')}) 중 ` : (r.sp && r.sp!=='전체' ? `'${r.sp}'은(는) 센서 공간에 없어서 ` : '공간을 몰라서 ');
+      spNote += `가장 ${cold?'차가운':'더운'} 공간(${sp}) 기준으로 봤어요`; }
   }
   const struct = fProfile().struct || {};
   const ctlAll = Object.values(fCtlDays()[r.date]||{}).sort((a,b)=>a.t.localeCompare(b.t));
@@ -4567,7 +4676,7 @@ function fEvidence(r, A){
       const edge = hot ? hi : lo, local = Math.abs(avg-edge.v);
       const otherSp = fSpaces(meta).filter(s=>s!==sp && !fSpaceAllExcluded(meta,s)).map(s=>{ const v = fSpaceVal(meta, s, r.date, hour); return v==null ? null : `${s} ${f1(v)}°C`; }).filter(Boolean).join(' · ');
       const w = fWxDay(r.date), wc = fWxClass(r.date);
-      const ivNow = (A ? A.intervals : fIntervals()).filter(iv=>iv.date===r.date && iv.sp===sp && iv.s<=hour*60+59 && iv.e>hour*60);
+      const ivNow = (A ? A.intervals : fIntervals()).filter(iv=>iv.date===r.date && fCtlSensors(meta, iv).ms.some(m=>m.sp===sp) && iv.s<=hour*60+59 && iv.e>hour*60);
       grid = `<div class="f-ev-grid">
         <div class="f-ev-k"><small>${escHtml(sp)} 평균</small><b>${f1(avg)}°C</b> <em>평소 ${f1(usual)}°C</em></div>
         <div class="f-ev-k"><small>${hot?'가장 높은':'가장 낮은'} 센서</small><b>${escHtml(edge.m.n)} ${f1(edge.v)}°C</b> <em>${escHtml(edge.m.pos!=='미지정'?edge.m.pos:'위치 미지정')}</em></div>
@@ -4576,7 +4685,7 @@ function fEvidence(r, A){
       </div>`;
       if(diff!=null) facts.push(`${sp} 평균은 기간 내 다른 날 같은 시각(${hour}시) 평균 ${f1(usual)}°C보다 ${fSigned(diff)}°C`);
       if((cold||hot) && local>=1.5) facts.push(`${fSn(edge.m.n)} 구역만 공간 평균보다 ${f1(local)}°C ${cold?'낮음':'높음'} (${f1(edge.v)}°C${edge.m.pos!=='미지정'?' · '+edge.m.pos:''})`);
-      const csSp = r.sp && r.sp!=='전체' && !spNote ? sp : (spNote ? null : sp);
+      const csSp = spNote && !cand.length ? null : sp;
       const has = k=>struct[k] && fStructApplies(k, csSp);
       const doorStruct = F_DOOR_KEYS.some(has);
       const effOk = e=>e==='both' || (cold && e==='cold') || (hot && e==='hot');
@@ -4604,6 +4713,8 @@ function fEvidence(r, A){
         if(cold && doorStruct && (edge.m.pos==='출입문 쪽' || local>=1.5)) cause = ' 출입문 외풍 유입 구조가 확인된 지점이라 외풍 영향 가능성이 커요.';
         if(otherF.length) cause += ` ${otherF.map(([k,l])=>l).join(', ')}도 확인된 지점이에요.`;
         if(hot && edge.m.pos==='창가' && wc && wc.k==='sun') cause = ' 맑은 날 창가 센서라 일사 영향 가능성이 커요.';
+        const posNote = local>=1.5 && !['창가','출입문 쪽'].includes(edge.m.pos) ? fPosNote(edge.m.pos, cold?'cold':'hot') : '';
+        if(posNote) cause += ` ${fSn(edge.m.n)}는 ${posNote}.`;
         const warn = badCmd.length ? ` 단, 같은 시각 ${cold?'냉방':'난방'} ON 명령이 ${badCmd.length}건 있어서 구조 탓으로 답하기 전에 제어(동기화·모드 설정)부터 확인해야 해요.` : failed.length ? ` 단, 실행 안 된 제어 명령이 ${failed.length}건 있어 연결 상태도 확인이 필요해요.` : '';
         verdict = (level+localTxt ? level+localTxt+'.' : '') + cause + warn;
         draft = `${mmdd(r.date)} ${hour}시 ${sp} 평균 실내온도는 ${f1(avg)}°C로, ` + (diff==null ? '측정됐습니다.' : Math.abs(diff)<0.8 ? `평소 같은 시간대(${f1(usual)}°C)와 비슷한 수준이었습니다.` : `평소 같은 시간대(${f1(usual)}°C)보다 ${f1(Math.abs(diff))}°C ${cold?'낮았습니다':'높았습니다'}.`) +
@@ -4612,6 +4723,7 @@ function fEvidence(r, A){
           (cold && doorStruct ? (()=>{ const ks = F_DOOR_KEYS.filter(has); const tips = { doorGap:'문풍지·도어클로저 점검', noAirCurtain:'에어커튼 사용', openDoor:'출입문 개폐 최소화', counterNearDoor:'카운터 쪽 에어컨 풍향·설정온도 조정', strongWind:'바람막이(방풍) 설치' };
             return `\n현장 점검에서 출입문 쪽 구조(${F_STRUCT.filter(([k])=>ks.includes(k)).map(([k,l])=>l).join(', ')})가 확인되어, 출입문 주변으로 바깥 냉기가 들어오는 구조적 영향으로 판단됩니다. ${ks.map(k=>tips[k]).join(', ')} 등을 함께 검토해 주시면 체감 온도 개선에 도움이 됩니다.`; })() : '') +
           (otherF.length ? `\n이 밖에 ${otherF.map(([k,l])=>l).join(', ')} 요인도 확인되어 체감 온도에 영향을 줄 수 있습니다.` : '') +
+          (posNote ? `\n해당 센서는 ${{'구석·막힌 공간':'공기 흐름이 적은 구석 위치라 '+(hot?'열이 모이기 쉬운 곳입니다. 서큘레이터 등으로 공기 순환을 보완하면 도움이 됩니다.':'에어컨 바람이 잘 닿지 않는 곳입니다. 풍향 조정이나 서큘레이터로 공기 순환을 보완하면 도움이 됩니다.'), '에어컨 바로 아래':'에어컨 바람을 직접 받는 위치라 실제 체감보다 '+(hot?'높게':'낮게')+' 측정될 수 있습니다.', '벽 쪽(외벽)':'외벽 쪽에 있어 바깥 기온의 영향을 받아 '+(cold?'낮게':'높게')+' 측정될 수 있습니다.', '주방':'주방에 있어 조리 기구 열의 영향을 받습니다.'}[edge.m.pos] || posNote+'.'}` : '') +
           (hot && edge.m.pos==='창가' && wc && wc.k==='sun' ? `\n해당 위치는 창가로, 맑은 날 햇빛 영향으로 주변보다 온도가 높게 나타납니다. 블라인드 사용을 함께 검토해 주세요.` : '');
         if(badCmd.length) draft = '';
       } else verdict = '온도 불만 건이 아니라서 그 시각 온도와 제어 기록을 붙였어요.';
@@ -4701,6 +4813,7 @@ function initFocus(){
   });
   focusProfileRef.on('value', snap=>{ F.profile = snap.val() || {}; fRerender(); });
   focusStructRef.on('value', snap=>{ F.structCustom = snap.val() || {}; fRerender(); });
+  focusPosRef.on('value', snap=>{ F.posCustom = snap.val() || {}; fRerender(); });
   focusRecRef.on('value', snap=>{ F.records = snap.val() || {}; fRerender(); });
   document.addEventListener('focusout', ()=>{ setTimeout(()=>{ if(F.pending && !fIsEditing() && document.getElementById('focus-form').style.display==='none') fRerender(); }, 0); });
 }
