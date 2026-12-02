@@ -3974,10 +3974,18 @@ async function fIngestControl(rows, fname){
     flat[`${key}/${dt.d}/${rk}`] = o; n++; dates.add(dt.d);
   });
   if(!n && !skipped) return `✗ ${fname}: 읽을 수 있는 행이 없어요`;
+  // 다시 올려도 중복되지 않게: 이 파일이 덮는 날짜·시간 범위 안의 예전 기록(Device History 제외) 중 이번 파일에 없는 건 지움
+  // (저장 방식이 바뀌기 전에 올린 기록도 여기서 정리됨)
+  const rng = {}; Object.entries(flat).forEach(([path,o])=>{ const d = path.split('/')[1], r = rng[d] = rng[d] || [o.t, o.t]; if(o.t<r[0]) r[0] = o.t; if(o.t>r[1]) r[1] = o.t; });
+  let removed = 0;
+  Object.entries(rng).forEach(([d,[a,b]])=>Object.entries((F.ctl[key]||{})[d]||{}).forEach(([rk,o])=>{
+    if(!o || o.src==='dh' || o.t<a || o.t>b) return;
+    const path = `${key}/${d}/${rk}`; if(!(path in flat)){ flat[path] = null; removed++; }
+  }));
   if(n) await focusCtlRef.update(flat);
   const ds = [...dates].sort();
   const span = ds.length>4 ? `${fMd(ds[0])}~${fMd(ds[ds.length-1])} 중 ${ds.length}일` : ds.map(fMd).join(', ');
-  return `✓ 제어 이력: ${storeName} · ${n}건${ds.length?' · '+span:''}` + (skipped ? ` · Device History가 있는 구간 ${skipped}건은 건너뜀` : '') + (fileStore ? '' : ' (장소명이 비어 있어 선택한 지점에 저장)');
+  return `✓ 제어 이력: ${storeName} · ${n}건${ds.length?' · '+span:''}` + (skipped ? ` · Device History가 있는 구간 ${skipped}건은 건너뜀` : '') + (removed ? ` · 예전 기록 ${removed}건 정리` : '') + (fileStore ? '' : ' (장소명이 비어 있어 선택한 지점에 저장)');
 }
 
 // ---------- 기기 이력(Device History) ----------
