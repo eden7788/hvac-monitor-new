@@ -295,6 +295,8 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:#888}
     <div id="focus-stores" class="row"></div>
   </div>
 
+  <div class="card" id="focus-brand-report" style="display:none"></div>
+
   <div class="card" id="focus-period-card" style="display:none">
     <div class="row" style="justify-content:space-between">
       <div class="row">
@@ -3830,13 +3832,16 @@ function fLoadStore(key){
   F.listening = key;
   let r1, r2; const p1 = new Promise(r=>r1=r), p2 = new Promise(r=>r2=r);
   focusSensorRef.child(key).on('value', snap=>{
-    const o = {};
-    Object.entries(snap.val()||{}).forEach(([d,day])=>{ o[d] = {}; Object.entries(day||{}).forEach(([sk,s])=>{ if(s) o[d][sk] = { n:s.n||sk, sp:s.sp||'기타', t:fArr24(s.t), h:fArr24(s.h) }; }); });
-    F.sensor[key] = o; r1(); fRerender();
+    F.sensor[key] = fParseSensor(snap.val()); r1(); fRerender();
   }, ()=>r1());
   focusCtlRef.child(key).on('value', snap=>{ F.ctl[key] = snap.val() || {}; r2(); fRerender(); }, ()=>r2());
   F.loadPromise = Promise.all([p1, p2]);
   return F.loadPromise;
+}
+function fParseSensor(v){
+  const o = {};
+  Object.entries(v||{}).forEach(([d,day])=>{ o[d] = {}; Object.entries(day||{}).forEach(([sk,s])=>{ if(s) o[d][sk] = { n:s.n||sk, sp:s.sp||'기타', t:fArr24(s.t), h:fArr24(s.h) }; }); });
+  return o;
 }
 function fRerender(){
   if(!fTabActive()) return;
@@ -4094,6 +4099,19 @@ function fIntervals(from, to){
   });
   return out.sort((a,b)=>(a.date+String(a.s).padStart(4,'0')).localeCompare(b.date+String(b.s).padStart(4,'0')));
 }
+// 제어 이력으로 영업시간 추정: 최근 28일 중 가동 기록이 있는 날의 첫 가동 시각·마지막 종료 시각 중앙값
+function fEstimateOp(){
+  const dates = Object.keys(fCtlDays()).sort().slice(-28);
+  if(!dates.length) return null;
+  const iv = fIntervals(dates[0], dates[dates.length-1]), byDay = {};
+  iv.forEach(x=>{ const d = byDay[x.date] = byDay[x.date] || { s:1e9, e:-1 }; d.s = Math.min(d.s, x.s); d.e = Math.max(d.e, x.e); });
+  const days = Object.values(byDay); if(days.length < 3) return null;
+  const med = a=>{ a = a.slice().sort((x,y)=>x-y); return a[Math.floor(a.length/2)]; };
+  const ends = days.filter(d=>d.e < 24*60).map(d=>d.e); // 밤새 켜둔 날은 종료 시각에서 뺌
+  const from = Math.floor(med(days.map(d=>d.s))/60), to = ends.length ? Math.min(23, Math.round(med(ends)/60)) : from;
+  return { from, to, n: days.length };
+}
+function fApplyEstOp(){ const e = fEstimateOp(); if(!e) return; fSaveProfile('op24', false); fSaveProfile('opFrom', e.from); fSaveProfile('opTo', e.to); }
 function fHm(min){ return pad2(Math.floor(min/60))+':'+pad2(min%60); }
 
 function fAnalyze(){
@@ -4324,6 +4342,7 @@ function fRenderChips(){
   const q = normStore(document.getElementById('focus-store-q')?.value||'').toLowerCase();
   document.getElementById('focus-brands').innerHTML = Object.keys(brands).length
     ? Object.keys(brands).sort((a,b)=>a.localeCompare(b,'ko')).map(b=>`<button class="f-chip ${b===F.brand&&!q?'on':''}" data-b="${escAttr(b)}" onclick="document.getElementById('focus-store-q').value='';fSelectBrand(this.dataset.b)">${escHtml(b)}<small>${brands[b].length}곳</small></button>`).join('')
+      + (F.brand && !q ? `<button class="btn btn-sm" style="margin-left:auto" onclick="fOpenBrandReport()">📊 ${escHtml(F.sub||F.brand)} 종합 레포트</button>` : '')
     : '<span style="font-size:12px;color:var(--text3)">아직 집중 매장이 없어요. 위에 지점이나 그룹(예: 롯데GRS 리프)을 추가하거나, 온습도 엑셀을 올리면 장소명으로 자동 추가돼요.</span>';
   let list = q ? stores.filter(([k,s])=>normStore(s.name).toLowerCase().includes(q) || normStore(s.brand).toLowerCase().includes(q)) : (brands[F.brand]||[]);
   // 그룹 안에 브랜드가 여러 개면(롯데리아·엔제리너스·크리스피크림도넛) 좁히기 칩
@@ -4359,6 +4378,143 @@ function fRenderChips(){
     sug.innerHTML = Object.entries(groups).map(([g,set])=>`<option value="${escAttr(g)}">그룹 · ${set.size}곳 한꺼번에</option>`).join('') +
       knownStoreNames().filter(n=>!F.stores[fKey(n)]).map(n=>`<option value="${escAttr(n)}">`).join('');
   }
+}
+
+// ---------- 브랜드 종합 레포트 ----------
+// 브랜드(그룹, 하위 브랜드를 골랐으면 그 브랜드만) 지점들을 같은 기간으로 모아 비교. 온습도·제어는 올린 지점만, 봇 알림·CS는 전 지점.
+function fBrStores(){
+  return Object.entries(F.stores).filter(([k,s])=>s.brand===F.br.brand && (!F.br.sub || brandOf(s.name)===F.br.sub)).sort((a,b)=>a[1].name.localeCompare(b[1].name,'ko'));
+}
+async function fOpenBrandReport(){
+  F.br = { brand:F.brand, sub:F.sub||'', days:(F.br&&F.br.days)||30, rows:null, loading:true };
+  const el = document.getElementById('focus-brand-report'); el.style.display = 'block';
+  fRenderBrandReport(); el.scrollIntoView({ behavior:'smooth', block:'start' });
+  const list = fBrStores();
+  await Promise.all(list.map(async ([k])=>{
+    const jobs = [];
+    if(!F.sensor[k]) jobs.push(focusSensorRef.child(k).once('value').then(s=>{ F.sensor[k] = fParseSensor(s.val()); }).catch(()=>{ F.sensor[k] = {}; }));
+    if(!F.ctl[k]) jobs.push(focusCtlRef.child(k).once('value').then(s=>{ F.ctl[k] = s.val()||{}; }).catch(()=>{ F.ctl[k] = {}; }));
+    await Promise.all(jobs);
+  }));
+  // 날씨(패턴용): 데이터 있는 지점만
+  const [from, to] = fBrRange();
+  await Promise.all(list.filter(([k])=>Object.keys(F.sensor[k]||{}).length).map(([k,s])=>fEnsureWeather(s.name, datesBetween(from, to)).catch(()=>{})));
+  F.br.loading = false; fComputeBrand(); fRenderBrandReport();
+}
+function fCloseBrandReport(){ F.br = null; const el = document.getElementById('focus-brand-report'); el.style.display = 'none'; el.innerHTML = ''; }
+function fBrSetDays(n){ F.br.days = n; fOpenBrandReport(); }
+function fBrRange(){
+  let end = '';
+  fBrStores().forEach(([k])=>{ const ds = [...Object.keys(F.sensor[k]||{}), ...Object.keys(F.ctl[k]||{})].sort(); const l = ds[ds.length-1]; if(l && l>end) end = l; });
+  if(!end) end = localDateStr(Date.now());
+  return [addDays(end, -(F.br.days-1)), end];
+}
+function fComputeBrand(){
+  const [from, to] = fBrRange();
+  const save = { store:F.store, from:F.from, to:F.to, wx:F.wxFilter };
+  const rows = [], pat = {};
+  fBrStores().forEach(([k,s])=>{
+    F.store = k; F.from = from; F.to = to; F.wxFilter = 'all';
+    const r = { k, name:s.name, short:fShortName(s.name), sensorDays:fDatesInRange().length, flags:[] };
+    if(r.sensorDays){
+      const A = fAnalyze(), sps = A.spaces.filter(sp=>A.opMean[sp]!=null && !fSpaceAllExcluded(A.meta, sp));
+      r.op = A.op.label;
+      r.avg = fAvg(sps.map(sp=>A.opMean[sp]));
+      if(sps.length>=2){ const v = sps.map(sp=>A.opMean[sp]); r.gap = Math.max(...v)-Math.min(...v); const lo = sps[v.indexOf(Math.min(...v))]; r.gapLo = lo; }
+      r.out = fAvg(A.dates.flatMap(d=>{ const w = fWxDay(d); return w ? A.op.hours.map(h=>w.t[h]) : []; }));
+      // 브랜드 패턴: 지점별 조건 묶음을 합침
+      if(storeLocation(s.name)) fPatternGroups(A, 'range').forEach(g=>{
+        const key = g.wx.k+'|'+g.band, P = pat[key] = pat[key] || { wx:g.wx, band:g.band, days:0, stores:{}, set:{}, temps:[] };
+        P.days += g.days.length; P.stores[k] = fAvg(Object.values(g.sp).flat());
+        Object.entries(g.set).forEach(([n,m])=>P.set[n] = (P.set[n]||0)+m);
+        Object.values(g.sp).forEach(v=>P.temps.push(...v));
+      });
+    }
+    // 제어: 영업시간 중 가장 오래 쓴 설정, 미실행 명령
+    const op = fOp(); const set = {}, who = {};
+    fIntervals(from, to).forEach(iv=>{
+      let mins = 0; op.hours.forEach(h=>{ const a = Math.max(iv.s, h*60), b = Math.min(iv.e, h*60+60); if(b>a) mins += b-a; });
+      if(!mins) return;
+      const lab = iv.temp==null ? iv.mode : `${iv.ai?'AI ':''}${iv.mode} ${iv.temp}°C`;
+      set[lab] = (set[lab]||0)+mins; const w = fWho(iv.by, s.name); who[w] = (who[w]||0)+mins;
+    });
+    const tot = Object.values(set).reduce((a,b)=>a+b,0);
+    if(tot){ const top = Object.entries(set).sort((a,b)=>b[1]-a[1])[0]; r.set = top[0]; r.setPct = Math.round(top[1]/tot*100); r.who = Object.entries(who).sort((a,b)=>b[1]-a[1])[0][0]; }
+    let cmd = 0, nx = 0; Object.entries(fCtlDays()).forEach(([d,day])=>{ if(d<from||d>to) return; Object.values(day||{}).forEach(x=>{ if(!x) return; cmd++; if(x.exec==='미실행') nx++; }); });
+    r.ctlDays = Object.keys(fCtlDays()).filter(d=>d>=from && d<=to).length; r.cmd = cmd; r.notExec = nx;
+    const bot = fBot(); r.bot = bot.count; r.urgent = bot.urgent;
+    const cs = fRecordsList().filter(x=>x.type==='CS' && x.date>=from && x.date<=to); r.cs = cs.length; r.csCat = {};
+    cs.forEach(x=>r.csCat[x.cat||'기타'] = (r.csCat[x.cat||'기타']||0)+1);
+    // 주의 표시
+    if(r.gap!=null && r.gap>=1.5) r.flags.push(`공간 편차 ${f1(r.gap)}°C`);
+    if(r.csCat['춥다']||r.csCat['덥다']) r.flags.push(`온도 CS ${(r.csCat['춥다']||0)+(r.csCat['덥다']||0)}건`);
+    else if(r.cs>=2) r.flags.push(`CS ${r.cs}건`);
+    if(nx>=3 && nx/cmd>=0.2) r.flags.push(`미실행 ${nx}/${cmd}`);
+    if(r.urgent) r.flags.push(`긴급 알림 ${r.urgent}건`); else if(r.bot>=5) r.flags.push(`이상온도 ${r.bot}건`);
+    r.score = r.flags.length*10 + r.cs + Math.min(r.bot,10)/2 + (r.gap||0);
+    rows.push(r);
+  });
+  F.store = save.store; F.from = save.from; F.to = save.to; F.wxFilter = save.wx;
+  F.br.rows = rows.sort((a,b)=>b.score-a.score || a.name.localeCompare(b.name,'ko'));
+  F.br.from = from; F.br.to = to;
+  const order = { sun:0, mid:1, cloud:2, rain:3 };
+  F.br.pat = Object.values(pat).filter(P=>P.days>=2).sort((a,b)=>(order[a.wx.k]-order[b.wx.k]) || (b.band-a.band));
+}
+function fBrPatSentence(P){
+  const DAY = { sun:'맑은 날', mid:'구름 조금 낀 날', cloud:'흐린 날', rain:'비·눈 온 날' };
+  const st = Object.values(P.stores).filter(v=>v!=null), n = Object.keys(P.stores).length;
+  const tot = Object.values(P.set).reduce((a,b)=>a+b,0);
+  const top = Object.entries(P.set).sort((a,b)=>b[1]-a[1]);
+  return `${DAY[P.wx.k]}, 외기 ${P.band}~${P.band+5}°C일 때(${n}개 지점 · ${P.days}일) ` +
+    (tot ? `주로 ${top[0][0]}로 운영했고(가동의 ${Math.round(top[0][1]/tot*100)}%${top[1]?`, 다음은 ${top[1][0]}`:''}) ` : '제어 기록은 없었고 ') +
+    `영업시간 평균 ${f1(fAvg(P.temps))}°C로 유지됐어요${st.length>=2?` (지점별 ${f1(Math.min(...st))}~${f1(Math.max(...st))}°C)`:''}.`;
+}
+function fBrText(){
+  const B = F.br, rows = B.rows||[], name = B.sub||B.brand;
+  const lines = [`[${name} 종합 레포트] ${B.from} ~ ${B.to}`];
+  lines.push(`지점 ${rows.length}곳 · 온습도 데이터 ${rows.filter(r=>r.sensorDays).length}곳 · 이상온도 ${rows.reduce((s,r)=>s+r.bot,0)}건 · CS ${rows.reduce((s,r)=>s+r.cs,0)}건`);
+  const att = rows.filter(r=>r.flags.length);
+  if(att.length){ lines.push('', '주의 지점'); att.forEach(r=>lines.push(`- ${r.name}: ${r.flags.join(', ')}`)); }
+  if(B.pat && B.pat.length){ lines.push('', '운영 패턴'); B.pat.forEach(P=>lines.push('- '+fBrPatSentence(P))); }
+  return lines.join('\n');
+}
+function fBrCopy(btn){ navigator.clipboard.writeText(fBrText()).then(()=>{ btn.textContent = '복사됨'; setTimeout(()=>btn.textContent='텍스트 복사', 1500); }).catch(()=>{ btn.textContent = '복사 실패'; }); }
+function fBrGo(k){ fSelectStore(k); setTimeout(()=>document.getElementById('focus-period-card').scrollIntoView({ behavior:'smooth' }), 300); }
+function fRenderBrandReport(){
+  const el = document.getElementById('focus-brand-report'); if(!el || !F.br) return;
+  const B = F.br, name = B.sub||B.brand;
+  const head = `<div class="row" style="justify-content:space-between;margin-bottom:6px">
+    <div class="setting-label" style="margin:0">📊 ${escHtml(name)} 종합 레포트${B.from?` <span style="font-weight:400;color:var(--text3);font-size:12px">${fMd(B.from)} ~ ${fMd(B.to)}</span>`:''}</div>
+    <span class="row" style="gap:6px">${[7,30,90].map(n=>`<button class="f-chip ${B.days===n?'on':''}" style="padding:3px 10px;font-size:12px" onclick="fBrSetDays(${n})">최근 ${n}일</button>`).join('')}
+    ${B.rows?`<button class="btn btn-sm" onclick="fBrCopy(this)">텍스트 복사</button>`:''}<button class="btn btn-sm" onclick="fCloseBrandReport()">닫기</button></span></div>`;
+  if(B.loading || !B.rows){ el.innerHTML = head + '<div class="empty" style="padding:1rem">지점 데이터를 모으는 중이에요...</div>'; return; }
+  const rows = B.rows, withData = rows.filter(r=>r.sensorDays);
+  const sum = k=>rows.reduce((s,r)=>s+(r[k]||0),0);
+  const cats = {}; rows.forEach(r=>Object.entries(r.csCat).forEach(([c,n])=>{ (cats[c] = cats[c] || { n:0, st:[] }).n += n; cats[c].st.push([r.short, n]); }));
+  const att = rows.filter(r=>r.flags.length);
+  const desc = `<div class="setting-desc">기간 끝은 이 브랜드에서 가장 최근에 올린 온습도·제어 데이터 날짜예요 (없으면 오늘). 온도·설정은 온습도/제어 엑셀을 올린 지점만, 이상온도 알림과 CS는 전 지점을 세요. 지점 이름을 누르면 그 지점 분석으로 가요.</div>`;
+  const kpi = `<div class="f-stat-grid">
+    <div class="stat"><div class="stat-label">지점</div><div class="stat-val">${rows.length}곳</div><div style="font-size:11px;color:var(--text3)">온습도 데이터 ${withData.length}곳 · 제어 ${rows.filter(r=>r.ctlDays).length}곳</div></div>
+    <div class="stat"><div class="stat-label">영업시간 평균 (데이터 지점)</div><div class="stat-val">${withData.length?f1(fAvg(withData.map(r=>r.avg)))+'°C':'-'}</div><div style="font-size:11px;color:var(--text3)">${withData.length?'외기 '+f1(fAvg(withData.map(r=>r.out)))+'°C':'온습도 엑셀을 올린 지점이 없어요'}</div></div>
+    <div class="stat"><div class="stat-label">이상온도 알림</div><div class="stat-val" style="color:var(--danger)">${sum('bot')}건</div><div style="font-size:11px;color:var(--text3)">긴급 ${sum('urgent')}건 · ${rows.filter(r=>r.bot).length}곳</div></div>
+    <div class="stat"><div class="stat-label">CS</div><div class="stat-val">${sum('cs')}건</div><div style="font-size:11px;color:var(--text3)">${rows.filter(r=>r.cs).length}곳</div></div>
+    <div class="stat"><div class="stat-label">주의 지점</div><div class="stat-val" style="color:${att.length?'var(--warn)':'var(--text2)'}">${att.length}곳</div><div style="font-size:11px;color:var(--text3)">편차·온도 CS·미실행·알림</div></div>
+  </div>`;
+  const attBox = att.length ? `<div style="margin:12px 0 4px;font-weight:600;font-size:13px">⚠ 주의 지점</div>
+    <div class="f-scroll"><table class="f-tbl"><tbody>${att.slice(0,10).map(r=>`<tr><td class="l"><a href="javascript:void 0" data-k="${escAttr(r.k)}" onclick="fBrGo(this.dataset.k)" style="color:var(--info)">${escHtml(r.name)}</a></td><td class="l">${r.flags.map(f=>`<span class="badge badge-warn" style="margin-right:4px">${escHtml(f)}</span>`).join('')}${r.gapLo?`<span style="font-size:11px;color:var(--text3)"> 가장 낮은 공간 ${escHtml(r.gapLo)}</span>`:''}</td></tr>`).join('')}</tbody></table></div>` : '';
+  const catBox = Object.keys(cats).length ? `<div style="margin:12px 0 4px;font-weight:600;font-size:13px">🗂 CS 분류별</div>
+    <div class="row" style="gap:6px;flex-wrap:wrap">${Object.entries(cats).sort((a,b)=>b[1].n-a[1].n).map(([c,o])=>`<span class="badge badge-mute" style="font-size:12px" title="${escAttr(o.st.sort((a,b)=>b[1]-a[1]).map(([s,n])=>s+' '+n).join(', '))}"><b>${escHtml(c)} ${o.n}</b> · ${escHtml(o.st.sort((a,b)=>b[1]-a[1]).slice(0,3).map(([s,n])=>s+(n>1?' '+n:'')).join(', '))}</span>`).join('')}</div>` : '';
+  const patBox = `<div style="margin:12px 0 4px;font-weight:600;font-size:13px">🧠 브랜드 운영 패턴</div>` + (B.pat && B.pat.length
+    ? `<ul style="margin:0;padding-left:18px;font-size:13px;line-height:1.7">${B.pat.map(P=>`<li>${escHtml(fBrPatSentence(P))}</li>`).join('')}</ul>`
+    : `<div style="font-size:12px;color:var(--text3)">날씨·외기 조건이 같은 날이 2일 이상 모이면 문장이 생겨요. 매장 위치(설정 → 매장 위치)가 지정된 지점만 날씨를 붙일 수 있어요.</div>`);
+  const tbl = `<div style="margin:12px 0 4px;font-weight:600;font-size:13px">📋 지점별 비교</div>
+    <div class="f-scroll"><table class="f-tbl"><thead><tr><th class="l">지점</th><th>영업시간 평균</th><th>공간 편차</th><th>외기</th><th class="l">주로 쓴 설정</th><th>미실행</th><th>이상온도</th><th>CS</th></tr></thead><tbody>${rows.map(r=>`<tr${r.sensorDays||r.ctlDays||r.bot||r.cs?'':' style="color:var(--text3)"'}>
+      <td class="l"><a href="javascript:void 0" data-k="${escAttr(r.k)}" onclick="fBrGo(this.dataset.k)" style="color:inherit;text-decoration:underline dotted">${escHtml(B.sub?r.short:r.name)}</a>${r.flags.length?' ⚠':''}</td>
+      <td>${r.avg!=null?f1(r.avg)+'°C':'-'}</td><td>${r.gap!=null?f1(r.gap):'-'}</td><td>${r.out!=null?f1(r.out):'-'}</td>
+      <td class="l">${r.set?`${escHtml(r.set)} <span style="color:var(--text3);font-size:11px">${r.setPct}% · ${escHtml(r.who)}</span>`:'-'}</td>
+      <td>${r.cmd?`${r.notExec}/${r.cmd}`:'-'}</td><td>${r.bot||'-'}${r.urgent?` <span style="color:var(--danger)">(긴급 ${r.urgent})</span>`:''}</td>
+      <td class="l">${r.cs?Object.entries(r.csCat).map(([c,n])=>`${escHtml(c)} ${n}`).join(', '):'-'}</td></tr>`).join('')}</tbody></table></div>`;
+  el.innerHTML = head + desc + kpi + attBox + catBox + patBox + tbl;
 }
 
 function renderFocusTab(){
@@ -4654,6 +4810,8 @@ function renderFocusProfile(meta){
     <div class="row" style="margin-bottom:10px;font-size:13px">영업시간
       <label style="display:flex;gap:5px;align-items:center;cursor:pointer"><input type="checkbox" ${p.op24?'checked':''} onchange="fSaveProfile('op24', this.checked)"> 24시간 영업</label>
       ${p.op24 ? '' : `<input type="number" min="0" max="24" value="${fOpRaw()[0]}" style="width:64px" onchange="fSaveProfile('opFrom', this.value)"> 시 ~ <input type="number" min="0" max="24" value="${fOpRaw()[1]}" style="width:64px" onchange="fSaveProfile('opTo', this.value)"> 시`}
+      <a class="btn btn-sm" style="text-decoration:none" target="_blank" rel="noopener" href="https://map.naver.com/p/search/${encodeURIComponent(fStoreName())}">네이버 지도에서 확인</a>
+      ${(()=>{ const e = fEstimateOp(); return e ? `<span class="f-auto">제어 이력 추정 <b>${e.from}시~${e.to}시</b> (가동한 ${e.n}일 기준, 첫 가동·마지막 종료 중앙값)</span>${(!p.op24 && fOpRaw()[0]===e.from && fOpRaw()[1]===e.to) ? '' : `<button class="btn btn-sm" onclick="fApplyEstOp()">추정값 적용</button>`}` : ''; })()}
       <span class="f-auto">계산 기준: <b>${escHtml(op.label)}</b>${!p.op24 && op.is24 ? ' (시작과 끝이 같아서 24시간으로 봤어요)' : ''}${op[1]<op[0] && !op.is24 ? ' · 자정 넘는 시간은 같은 날짜의 새벽으로 계산해요' : ''}</span></div>
     <div style="font-size:12px;font-weight:600;margin-bottom:4px">구조 요인 <span class="f-auto">(현장 점검 기록에서 체크해도 여기 반영돼요)</span></div>
     ${(()=>{ const sps = fSpaces(meta); const on = fStructList().filter(([k])=>struct[k]); if(!on.length) return '';
@@ -4907,6 +5065,8 @@ function fCopyDraft(btn){
   const t = btn.closest('.f-ev').querySelector('.f-draft').textContent;
   navigator.clipboard.writeText(t).then(()=>{ btn.textContent = '복사됨'; setTimeout(()=>btn.textContent='복사', 1500); }).catch(()=>{ btn.textContent = '복사 실패'; });
 }
+function fToggleRecCat(c){ const s = new Set(F.recCats||[]); s.has(c) ? s.delete(c) : s.add(c); F.recCats = [...s]; renderFocusRecords(F.lastA); }
+function fToggleRecFold(){ try{ localStorage.setItem('focusRecFold', localStorage.getItem('focusRecFold')==='1' ? '0' : '1'); }catch(e){} renderFocusRecords(F.lastA); }
 function fToggleRecAll(){ F.recAll = !F.recAll; renderFocusRecords(F.lastA); }
 function renderFocusRecords(A){
   const el = document.getElementById('focus-records'); if(!el) return;
@@ -4917,11 +5077,19 @@ function renderFocusRecords(A){
   const list = F.recAll ? all : all.filter(inRange);
   const hidden = all.length - list.length;
   const tb = t=>t==='CS'?'badge-danger':t==='현장 점검'?'badge-info':'badge-ok';
-  const cats = {}; list.filter(r=>r.type==='CS').forEach(r=>cats[r.cat||'기타'] = (cats[r.cat||'기타']||0)+1);
+  // 분류 칩: CS는 분류별, 나머지는 유형(현장 점검·조치)별. 여러 개 골라서 보기
+  const catOf = r=>r.type==='CS' ? (r.cat||'기타') : r.type;
+  const cats = {}; list.forEach(r=>cats[catOf(r)] = (cats[catOf(r)]||0)+1);
+  F.recCats = (F.recCats||[]).filter(c=>cats[c]);
+  const sel = new Set(F.recCats), shown = sel.size ? list.filter(r=>sel.has(catOf(r))) : list;
+  let fold = false; try{ fold = localStorage.getItem('focusRecFold')==='1'; }catch(e){}
   const head = `<div class="row" style="justify-content:space-between;margin-bottom:8px;font-size:12px;color:var(--text2)">
-    <span>${F.recAll?'전체':'이 기간'} 기록 ${list.length}건${Object.keys(cats).length?' · CS '+Object.entries(cats).sort((a,b)=>b[1]-a[1]).map(([c,n])=>`${escHtml(c)} ${n}`).join(' · '):''}</span>
-    ${hidden||F.recAll?`<button class="btn btn-sm" onclick="fToggleRecAll()">${F.recAll?'이 기간만 보기':`기간 밖 기록 ${hidden}건도 보기`}</button>`:''}</div>`;
-  el.innerHTML = head + (list.length ? list.map(r=>{
+    <span>${F.recAll?'전체':'이 기간'} 기록 ${list.length}건${sel.size?` 중 <b>${shown.length}건</b> 보는 중`:''}</span>
+    <span class="row" style="gap:6px">${hidden||F.recAll?`<button class="btn btn-sm" onclick="fToggleRecAll()">${F.recAll?'이 기간만 보기':`기간 밖 기록 ${hidden}건도 보기`}</button>`:''}
+    <button class="btn btn-sm" onclick="fToggleRecFold()">${fold?'▼ 펼치기':'▲ 접기'}</button></span></div>
+    ${Object.keys(cats).length>1 && !fold ? `<div class="row" style="gap:6px;margin-bottom:10px"><button class="f-chip ${sel.size?'':'on'}" style="padding:3px 10px;font-size:12px" onclick="F.recCats=[];renderFocusRecords(F.lastA)">전체 ${list.length}</button>${Object.entries(cats).sort((a,b)=>b[1]-a[1]).map(([c,n])=>`<button class="f-chip ${sel.has(c)?'on':''}" style="padding:3px 10px;font-size:12px" data-c="${escAttr(c)}" onclick="fToggleRecCat(this.dataset.c)">${escHtml(c)} ${n}</button>`).join('')}</div>` : ''}`;
+  if(fold){ el.innerHTML = head; return; }
+  el.innerHTML = head + (shown.length ? shown.map(r=>{
     const structTxt = fStructList().filter(([k])=>r.struct && r.struct[k]).map(([k,l])=>l);
     const title = r.src==='CRM' ? (r.text||'') : (fSumm(r.text, 1, 80) || r.text || '');
     const resLine = r.src==='CRM' ? r.resultSum : fSumm(r.cause, 2, 140);
