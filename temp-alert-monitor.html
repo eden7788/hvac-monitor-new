@@ -143,6 +143,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:#888}
   <button class="tab" onclick="switchTab('history',this)">히스토리</button>
   <button class="tab" onclick="switchTab('control',this)">제어 이력</button>
   <button class="tab" id="tab-btn-focus" onclick="switchTab('focus',this)">집중 매장 분석</button>
+  <button class="tab" id="tab-btn-brand" onclick="switchTab('brand',this)">브랜드 레포트</button>
   <button class="tab" onclick="switchTab('settings',this)">설정</button>
 </div>
 
@@ -277,6 +278,9 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:#888}
 </div>
 
 <!-- ===== 집중 매장 분석 ===== -->
+<!-- ===== 브랜드 레포트 ===== -->
+<div id="tab-brand" class="section"><div id="brand-root"></div></div>
+
 <div id="tab-focus" class="section">
   <div class="card">
     <div class="row" style="justify-content:space-between;margin-bottom:6px">
@@ -294,8 +298,6 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:#888}
     </div>
     <div id="focus-stores" class="row"></div>
   </div>
-
-  <div class="card" id="focus-brand-report" style="display:none"></div>
 
   <div class="card" id="focus-period-card" style="display:none">
     <div class="row" style="justify-content:space-between">
@@ -492,6 +494,7 @@ function switchTab(t, el){
   if(t==='history'){renderHistoryList();populateTrendSuggestions();renderTrend();renderCommentHistory();renderDeviceHistoryResult();}
   if(t==='control') renderControlTab();
   if(t==='settings') renderStoreLocations();
+  if(t==='brand') renderBrandTab();
   if(t==='focus'){ renderFocusTab(); try{ history.replaceState(null,'','#focus'); }catch(e){} }
   else if(location.hash==='#focus'){ try{ history.replaceState(null,'',location.pathname+location.search); }catch(e){} }
 }
@@ -4380,15 +4383,28 @@ function fRenderChips(){
   }
 }
 
-// ---------- 브랜드 종합 레포트 ----------
-// 브랜드(그룹, 하위 브랜드를 골랐으면 그 브랜드만) 지점들을 같은 기간으로 모아 비교. 온습도·제어는 올린 지점만, 봇 알림·CS는 전 지점.
+// ---------- 브랜드 레포트 (별도 탭) ----------
+// 브랜드(그룹, 하위 브랜드를 고르면 그 브랜드만) 지점들을 같은 기간으로 모아 비교. 온습도·제어는 올린 지점만, 봇 알림·CS는 전 지점.
+// 한눈에: 한 줄 요약 → 주의 지점 상위 5 → 날씨×외기 패턴 표 → CS 분류 → 지점 비교(10곳, 정렬). PDF는 모든 섹션을 펼쳐서 저장.
+const F_WXK = [['sun','☀ 맑음'],['mid','⛅ 구름 조금'],['cloud','☁ 흐림'],['rain','🌧 비·눈']];
 function fBrStores(){
   return Object.entries(F.stores).filter(([k,s])=>s.brand===F.br.brand && (!F.br.sub || brandOf(s.name)===F.br.sub)).sort((a,b)=>a[1].name.localeCompare(b[1].name,'ko'));
 }
-async function fOpenBrandReport(){
-  F.br = { brand:F.brand, sub:F.sub||'', days:(F.br&&F.br.days)||30, rows:null, loading:true };
-  const el = document.getElementById('focus-brand-report'); el.style.display = 'block';
-  fRenderBrandReport(); el.scrollIntoView({ behavior:'smooth', block:'start' });
+function fBrInit(){
+  const brands = [...new Set(Object.values(F.stores).map(s=>s.brand))].sort((a,b)=>a.localeCompare(b,'ko'));
+  if(!F.br) F.br = { brand:F.brand || brands[0] || null, sub:F.sub||'', days:30, sort:'score', dir:-1, open:{ att:true, pat:true, cs:true, tbl:true } };
+  if(F.br.brand && !brands.includes(F.br.brand)) F.br.brand = brands[0] || null;
+  return brands;
+}
+function fOpenBrandReport(){
+  fBrInit(); F.br.brand = F.brand; F.br.sub = F.sub||''; F.br.rows = null;
+  const b = document.getElementById('tab-btn-brand'); if(b) switchTab('brand', b);
+}
+function renderBrandTab(){ fBrInit(); fRenderBrandReport(); if(F.br.brand && !F.br.rows && !F.br.loading) fLoadBrand(); }
+function fBrPick(brand, sub){ F.br.brand = brand; F.br.sub = sub||''; F.br.rows = null; F.br.showAll = false; F.br.attAll = false; F.br.cell = null; renderBrandTab(); }
+function fBrSetDays(n){ F.br.days = n; F.br.rows = null; renderBrandTab(); }
+async function fLoadBrand(){
+  const B = F.br, sig = B.brand+'|'+B.sub+'|'+B.days; B.loading = sig; fRenderBrandReport();
   const list = fBrStores();
   await Promise.all(list.map(async ([k])=>{
     const jobs = [];
@@ -4396,19 +4412,18 @@ async function fOpenBrandReport(){
     if(!F.ctl[k]) jobs.push(focusCtlRef.child(k).once('value').then(s=>{ F.ctl[k] = s.val()||{}; }).catch(()=>{ F.ctl[k] = {}; }));
     await Promise.all(jobs);
   }));
-  // 날씨(패턴용): 데이터 있는 지점만
   const [from, to] = fBrRange();
   await Promise.all(list.filter(([k])=>Object.keys(F.sensor[k]||{}).length).map(([k,s])=>fEnsureWeather(s.name, datesBetween(from, to)).catch(()=>{})));
-  F.br.loading = false; fComputeBrand(); fRenderBrandReport();
+  if(B.loading!==sig) return; // 그 사이 다른 브랜드·기간을 골랐으면 버림
+  B.loading = false; fComputeBrand(); fRenderBrandReport();
 }
-function fCloseBrandReport(){ F.br = null; const el = document.getElementById('focus-brand-report'); el.style.display = 'none'; el.innerHTML = ''; }
-function fBrSetDays(n){ F.br.days = n; fOpenBrandReport(); }
 function fBrRange(){
   let end = '';
   fBrStores().forEach(([k])=>{ const ds = [...Object.keys(F.sensor[k]||{}), ...Object.keys(F.ctl[k]||{})].sort(); const l = ds[ds.length-1]; if(l && l>end) end = l; });
   if(!end) end = localDateStr(Date.now());
   return [addDays(end, -(F.br.days-1)), end];
 }
+function fMedian(a){ a = a.filter(x=>x!=null).sort((x,y)=>x-y); return a.length ? a[Math.floor(a.length/2)] : 0; }
 function fComputeBrand(){
   const [from, to] = fBrRange();
   const save = { store:F.store, from:F.from, to:F.to, wx:F.wxFilter };
@@ -4418,11 +4433,9 @@ function fComputeBrand(){
     const r = { k, name:s.name, short:fShortName(s.name), sensorDays:fDatesInRange().length, flags:[] };
     if(r.sensorDays){
       const A = fAnalyze(), sps = A.spaces.filter(sp=>A.opMean[sp]!=null && !fSpaceAllExcluded(A.meta, sp));
-      r.op = A.op.label;
       r.avg = fAvg(sps.map(sp=>A.opMean[sp]));
-      if(sps.length>=2){ const v = sps.map(sp=>A.opMean[sp]); r.gap = Math.max(...v)-Math.min(...v); const lo = sps[v.indexOf(Math.min(...v))]; r.gapLo = lo; }
+      if(sps.length>=2){ const v = sps.map(sp=>A.opMean[sp]); r.gap = Math.max(...v)-Math.min(...v); r.gapLo = sps[v.indexOf(Math.min(...v))]; r.gapHi = sps[v.indexOf(Math.max(...v))]; }
       r.out = fAvg(A.dates.flatMap(d=>{ const w = fWxDay(d); return w ? A.op.hours.map(h=>w.t[h]) : []; }));
-      // 브랜드 패턴: 지점별 조건 묶음을 합침
       if(storeLocation(s.name)) fPatternGroups(A, 'range').forEach(g=>{
         const key = g.wx.k+'|'+g.band, P = pat[key] = pat[key] || { wx:g.wx, band:g.band, days:0, stores:{}, set:{}, temps:[] };
         P.days += g.days.length; P.stores[k] = fAvg(Object.values(g.sp).flat());
@@ -4430,7 +4443,6 @@ function fComputeBrand(){
         Object.values(g.sp).forEach(v=>P.temps.push(...v));
       });
     }
-    // 제어: 영업시간 중 가장 오래 쓴 설정, 미실행 명령
     const op = fOp(); const set = {}, who = {};
     fIntervals(from, to).forEach(iv=>{
       let mins = 0; op.hours.forEach(h=>{ const a = Math.max(iv.s, h*60), b = Math.min(iv.e, h*60+60); if(b>a) mins += b-a; });
@@ -4441,24 +4453,30 @@ function fComputeBrand(){
     const tot = Object.values(set).reduce((a,b)=>a+b,0);
     if(tot){ const top = Object.entries(set).sort((a,b)=>b[1]-a[1])[0]; r.set = top[0]; r.setPct = Math.round(top[1]/tot*100); r.who = Object.entries(who).sort((a,b)=>b[1]-a[1])[0][0]; }
     let cmd = 0, nx = 0; Object.entries(fCtlDays()).forEach(([d,day])=>{ if(d<from||d>to) return; Object.values(day||{}).forEach(x=>{ if(!x) return; cmd++; if(x.exec==='미실행') nx++; }); });
-    r.ctlDays = Object.keys(fCtlDays()).filter(d=>d>=from && d<=to).length; r.cmd = cmd; r.notExec = nx;
+    r.ctlDays = Object.keys(fCtlDays()).filter(d=>d>=from && d<=to).length; r.cmd = cmd; r.notExec = nx; r.nxPct = cmd ? nx/cmd*100 : null;
     const bot = fBot(); r.bot = bot.count; r.urgent = bot.urgent;
     const cs = fRecordsList().filter(x=>x.type==='CS' && x.date>=from && x.date<=to); r.cs = cs.length; r.csCat = {};
     cs.forEach(x=>r.csCat[x.cat||'기타'] = (r.csCat[x.cat||'기타']||0)+1);
-    // 주의 표시
-    if(r.gap!=null && r.gap>=1.5) r.flags.push(`공간 편차 ${f1(r.gap)}°C`);
-    if(r.csCat['춥다']||r.csCat['덥다']) r.flags.push(`온도 CS ${(r.csCat['춥다']||0)+(r.csCat['덥다']||0)}건`);
-    else if(r.cs>=2) r.flags.push(`CS ${r.cs}건`);
-    if(nx>=3 && nx/cmd>=0.2) r.flags.push(`미실행 ${nx}/${cmd}`);
-    if(r.urgent) r.flags.push(`긴급 알림 ${r.urgent}건`); else if(r.bot>=5) r.flags.push(`이상온도 ${r.bot}건`);
-    r.score = r.flags.length*10 + r.cs + Math.min(r.bot,10)/2 + (r.gap||0);
+    r.tempCs = (r.csCat['춥다']||0)+(r.csCat['덥다']||0);
     rows.push(r);
   });
   F.store = save.store; F.from = save.from; F.to = save.to; F.wxFilter = save.wx;
-  F.br.rows = rows.sort((a,b)=>b.score-a.score || a.name.localeCompare(b.name,'ko'));
-  F.br.from = from; F.br.to = to;
-  const order = { sun:0, mid:1, cloud:2, rain:3 };
-  F.br.pat = Object.values(pat).filter(P=>P.days>=2).sort((a,b)=>(order[a.wx.k]-order[b.wx.k]) || (b.band-a.band));
+  // 주의 판단은 브랜드 안에서 상대적으로: 알림은 중앙값의 2배 이상(최소 5건), 긴급은 중앙값 2배 이상(최소 3건)
+  const botMed = fMedian(rows.map(r=>r.bot)), urgMed = fMedian(rows.map(r=>r.urgent));
+  const botTh = Math.max(5, botMed*2), urgTh = Math.max(3, urgMed*2);
+  rows.forEach(r=>{
+    let sc = 0;
+    if(r.tempCs){ r.flags.push(`온도 CS ${r.tempCs}건`); sc += 30 + r.tempCs*5; }
+    if(r.gap!=null && r.gap>=3){ r.flags.push(`공간 편차 ${f1(r.gap)}°C`); sc += 10 + r.gap*3; }
+    if(r.urgent>=urgTh){ r.flags.push(`긴급 알림 ${r.urgent}건`); sc += 10 + r.urgent/urgTh*5; }
+    else if(r.bot>=botTh){ r.flags.push(`이상온도 ${r.bot}건`); sc += 5 + r.bot/botTh*3; }
+    if(r.cmd>=10 && r.nxPct>=20){ r.flags.push(`미실행 ${Math.round(r.nxPct)}%`); sc += 8; }
+    if(!r.tempCs && r.cs>=2){ r.flags.push(`CS ${r.cs}건`); sc += 5 + r.cs; }
+    r.score = sc;
+  });
+  const B = F.br;
+  B.rows = rows; B.from = from; B.to = to; B.botMed = botMed; B.botTh = botTh; B.urgTh = urgTh;
+  B.pat = Object.values(pat);
 }
 function fBrPatSentence(P){
   const DAY = { sun:'맑은 날', mid:'구름 조금 낀 날', cloud:'흐린 날', rain:'비·눈 온 날' };
@@ -4469,52 +4487,143 @@ function fBrPatSentence(P){
     (tot ? `주로 ${top[0][0]}로 운영했고(가동의 ${Math.round(top[0][1]/tot*100)}%${top[1]?`, 다음은 ${top[1][0]}`:''}) ` : '제어 기록은 없었고 ') +
     `영업시간 평균 ${f1(fAvg(P.temps))}°C로 유지됐어요${st.length>=2?` (지점별 ${f1(Math.min(...st))}~${f1(Math.max(...st))}°C)`:''}.`;
 }
+function fBrHeadline(){
+  const B = F.br, rows = B.rows, withData = rows.filter(r=>r.sensorDays);
+  const bot = rows.reduce((s,r)=>s+r.bot,0), urg = rows.reduce((s,r)=>s+r.urgent,0);
+  const top5 = rows.slice().sort((a,b)=>b.bot-a.bot).slice(0,5).reduce((s,r)=>s+r.bot,0);
+  const parts = [`${rows.length}곳 · ${B.days}일`];
+  if(withData.length) parts.push(`영업시간 평균 ${f1(fAvg(withData.map(r=>r.avg)))}°C (외기 ${f1(fAvg(withData.map(r=>r.out)))}°C, 데이터 ${withData.length}곳)`);
+  parts.push(`이상온도 ${bot.toLocaleString()}건${urg?`(긴급 ${urg.toLocaleString()})`:''}`);
+  if(bot && rows.length>5) parts.push(`상위 5곳이 알림의 ${Math.round(top5/bot*100)}%`);
+  const cs = rows.reduce((s,r)=>s+r.cs,0); if(cs) parts.push(`CS ${cs}건`);
+  return parts.join(' · ');
+}
 function fBrText(){
   const B = F.br, rows = B.rows||[], name = B.sub||B.brand;
-  const lines = [`[${name} 종합 레포트] ${B.from} ~ ${B.to}`];
-  lines.push(`지점 ${rows.length}곳 · 온습도 데이터 ${rows.filter(r=>r.sensorDays).length}곳 · 이상온도 ${rows.reduce((s,r)=>s+r.bot,0)}건 · CS ${rows.reduce((s,r)=>s+r.cs,0)}건`);
-  const att = rows.filter(r=>r.flags.length);
-  if(att.length){ lines.push('', '주의 지점'); att.forEach(r=>lines.push(`- ${r.name}: ${r.flags.join(', ')}`)); }
-  if(B.pat && B.pat.length){ lines.push('', '운영 패턴'); B.pat.forEach(P=>lines.push('- '+fBrPatSentence(P))); }
+  const lines = [`[${name} 브랜드 레포트] ${B.from} ~ ${B.to}`, fBrHeadline()];
+  const att = rows.filter(r=>r.flags.length).sort((a,b)=>b.score-a.score);
+  if(att.length){ lines.push('', `주의 지점 (${att.length}곳)`); att.slice(0,10).forEach(r=>lines.push(`- ${r.name}: ${r.flags.join(', ')}`)); }
+  const key = B.pat.slice().sort((a,b)=>b.days-a.days).slice(0,3);
+  if(key.length){ lines.push('', '주요 운영 패턴'); key.forEach(P=>lines.push('- '+fBrPatSentence(P))); }
   return lines.join('\n');
 }
 function fBrCopy(btn){ navigator.clipboard.writeText(fBrText()).then(()=>{ btn.textContent = '복사됨'; setTimeout(()=>btn.textContent='텍스트 복사', 1500); }).catch(()=>{ btn.textContent = '복사 실패'; }); }
-function fBrGo(k){ fSelectStore(k); setTimeout(()=>document.getElementById('focus-period-card').scrollIntoView({ behavior:'smooth' }), 300); }
-function fRenderBrandReport(){
-  const el = document.getElementById('focus-brand-report'); if(!el || !F.br) return;
-  const B = F.br, name = B.sub||B.brand;
-  const head = `<div class="row" style="justify-content:space-between;margin-bottom:6px">
-    <div class="setting-label" style="margin:0">📊 ${escHtml(name)} 종합 레포트${B.from?` <span style="font-weight:400;color:var(--text3);font-size:12px">${fMd(B.from)} ~ ${fMd(B.to)}</span>`:''}</div>
-    <span class="row" style="gap:6px">${[7,30,90].map(n=>`<button class="f-chip ${B.days===n?'on':''}" style="padding:3px 10px;font-size:12px" onclick="fBrSetDays(${n})">최근 ${n}일</button>`).join('')}
-    ${B.rows?`<button class="btn btn-sm" onclick="fBrCopy(this)">텍스트 복사</button>`:''}<button class="btn btn-sm" onclick="fCloseBrandReport()">닫기</button></span></div>`;
-  if(B.loading || !B.rows){ el.innerHTML = head + '<div class="empty" style="padding:1rem">지점 데이터를 모으는 중이에요...</div>'; return; }
-  const rows = B.rows, withData = rows.filter(r=>r.sensorDays);
-  const sum = k=>rows.reduce((s,r)=>s+(r[k]||0),0);
+function fBrGo(k){ const b = document.getElementById('tab-btn-focus'); if(b) switchTab('focus', b); fSelectStore(k); }
+function fBrToggle(sec){ F.br.open[sec] = !F.br.open[sec]; fRenderBrandReport(); }
+function fBrSort(key){ if(F.br.sort===key) F.br.dir *= -1; else { F.br.sort = key; F.br.dir = key==='name' ? 1 : -1; } fRenderBrandReport(); }
+function fBrCell(key){ F.br.cell = F.br.cell===key ? null : key; fRenderBrandReport(); }
+function fBrSec(id, title, sub, body, pdf){
+  const open = pdf || F.br.open[id];
+  return `<div class="card br-sec" data-brk>
+    <div class="row" style="justify-content:space-between;cursor:${pdf?'default':'pointer'}" ${pdf?'':`onclick="fBrToggle('${id}')"`}>
+      <div class="setting-label" style="margin:0">${title} <span style="font-weight:400;color:var(--text3);font-size:12px">${sub||''}</span></div>
+      ${pdf?'':`<span style="font-size:12px;color:var(--text3)">${open?'▲ 접기':'▼ 펼치기'}</span>`}
+    </div>${open?`<div style="margin-top:10px">${body}</div>`:''}</div>`;
+}
+function fRenderBrandReport(pdf){
+  const root = document.getElementById('brand-root'); if(!root) return;
+  const brands = fBrInit(), B = F.br;
+  if(!brands.length){ root.innerHTML = '<div class="card"><div class="empty">아직 집중 매장이 없어요. 집중 매장 분석 탭에서 지점이나 그룹을 먼저 추가해주세요.</div></div>'; return; }
+  const subs = {}; Object.values(F.stores).filter(s=>s.brand===B.brand).forEach(s=>{ const b = brandOf(s.name); subs[b] = (subs[b]||0)+1; });
+  const nIn = b=>Object.values(F.stores).filter(s=>s.brand===b).length;
+  const ctrl = pdf ? '' : `<div class="card">
+    <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:8px">${brands.map(b=>`<button class="f-chip ${b===B.brand?'on':''}" data-b="${escAttr(b)}" onclick="fBrPick(this.dataset.b,'')">${escHtml(b)}<small>${nIn(b)}곳</small></button>`).join('')}</div>
+    ${Object.keys(subs).length>1?`<div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:8px"><button class="f-chip ${B.sub?'':'on'}" style="padding:3px 10px;font-size:12px" data-b="${escAttr(B.brand)}" onclick="fBrPick(this.dataset.b,'')">전체</button>${Object.entries(subs).sort((a,b)=>b[1]-a[1]).map(([s,n])=>`<button class="f-chip ${B.sub===s?'on':''}" style="padding:3px 10px;font-size:12px" data-b="${escAttr(B.brand)}" data-s="${escAttr(s)}" onclick="fBrPick(this.dataset.b,this.dataset.s)">${escHtml(s)}<small>${n}</small></button>`).join('')}</div>`:''}
+    <div class="row" style="justify-content:space-between;gap:6px;flex-wrap:wrap">
+      <span class="row" style="gap:6px">${[7,30,90].map(n=>`<button class="f-chip ${B.days===n?'on':''}" style="padding:3px 10px;font-size:12px" onclick="fBrSetDays(${n})">최근 ${n}일</button>`).join('')}</span>
+      <span class="row" style="gap:6px">${B.rows?`<button class="btn btn-sm" onclick="fBrCopy(this)">텍스트 복사</button><button class="btn btn-sm btn-primary" id="br-pdf-btn" onclick="fBrPdf()">⬇ PDF 다운로드</button>`:''}</span>
+    </div></div>`;
+  if(!B.rows){ root.innerHTML = ctrl + '<div class="card"><div class="empty">지점 데이터를 모으는 중이에요...</div></div>'; return; }
+  const rows = B.rows, name = B.sub||B.brand;
+  // 1) 제목 + 한 줄 요약 + 숫자
+  const withData = rows.filter(r=>r.sensorDays), sum = k=>rows.reduce((s,r)=>s+(r[k]||0),0);
+  const att = rows.filter(r=>r.flags.length).sort((a,b)=>b.score-a.score);
+  const top = `<div class="card" data-brk>
+    <div style="font-size:18px;font-weight:700">${escHtml(name)} 브랜드 레포트 <span style="font-size:13px;font-weight:400;color:var(--text3)">${fMd(B.from)} ~ ${fMd(B.to)}</span></div>
+    <div style="margin:6px 0 12px;font-size:13px;color:var(--text2)">${escHtml(fBrHeadline())}</div>
+    <div class="f-stat-grid" style="grid-template-columns:repeat(5,minmax(0,1fr));margin:0">
+      <div class="stat"><div class="stat-label">지점</div><div class="stat-val">${rows.length}곳</div><div style="font-size:11px;color:var(--text3)">온습도 ${withData.length} · 제어 ${rows.filter(r=>r.ctlDays).length}</div></div>
+      <div class="stat"><div class="stat-label">영업시간 평균</div><div class="stat-val">${withData.length?f1(fAvg(withData.map(r=>r.avg)))+'°C':'-'}</div><div style="font-size:11px;color:var(--text3)">${withData.length?'외기 '+f1(fAvg(withData.map(r=>r.out)))+'°C':'온습도 데이터 없음'}</div></div>
+      <div class="stat"><div class="stat-label">이상온도 알림</div><div class="stat-val danger">${sum('bot').toLocaleString()}</div><div style="font-size:11px;color:var(--text3)">긴급 ${sum('urgent').toLocaleString()} · 지점 중앙값 ${B.botMed}</div></div>
+      <div class="stat"><div class="stat-label">CS</div><div class="stat-val">${sum('cs')}</div><div style="font-size:11px;color:var(--text3)">온도 CS ${sum('tempCs')}</div></div>
+      <div class="stat"><div class="stat-label">주의 지점</div><div class="stat-val ${att.length?'warn':''}">${att.length}곳</div><div style="font-size:11px;color:var(--text3)">브랜드 평균보다 튀는 곳</div></div>
+    </div></div>`;
+  // 2) 주의 지점
+  const attShow = pdf || B.attAll ? att : att.slice(0,5);
+  const attBody = att.length ? `<table class="f-tbl"><tbody>${attShow.map((r,i)=>`<tr data-brk><td style="width:24px;color:var(--text3)">${i+1}</td><td class="l"><a href="javascript:void 0" data-k="${escAttr(r.k)}" onclick="fBrGo(this.dataset.k)" style="color:var(--info)">${escHtml(r.name)}</a></td><td class="l" style="white-space:normal">${r.flags.map(f=>`<span class="badge badge-warn" style="margin-right:4px">${escHtml(f)}</span>`).join('')}${r.gapLo && r.gap>=3?`<span style="font-size:11px;color:var(--text3)">낮은 곳 ${escHtml(r.gapLo)} · 높은 곳 ${escHtml(r.gapHi)}</span>`:''}</td></tr>`).join('')}</tbody></table>
+    ${!pdf && att.length>5?`<button class="btn btn-sm" style="margin-top:8px" onclick="F.br.attAll=!F.br.attAll;fRenderBrandReport()">${B.attAll?'5곳만 보기':`나머지 ${att.length-5}곳 더보기`}</button>`:''}`
+    : '<div style="font-size:13px;color:var(--text2)">브랜드 평균보다 눈에 띄게 튀는 지점이 없어요.</div>';
+  const attSub = `기준: 온도 CS · 공간 편차 3°C 이상 · 이상온도 ${B.botTh}건↑(중앙값 2배) · 긴급 ${B.urgTh}건↑ · 미실행 20%↑`;
+  // 3) 패턴 표 (외기 구간 × 날씨)
+  const bands = [...new Set(B.pat.map(P=>P.band))].sort((a,b)=>b-a);
+  const cols = F_WXK.filter(([k])=>B.pat.some(P=>P.wx.k===k));
+  const cellOf = (band,k)=>B.pat.find(P=>P.band===band && P.wx.k===k);
+  const key3 = B.pat.slice().sort((a,b)=>b.days-a.days).slice(0,3);
+  const patBody = B.pat.length ? `
+    <ul style="margin:0 0 10px;padding-left:18px;font-size:13px;line-height:1.7">${key3.map(P=>`<li>${escHtml(fBrPatSentence(P))}</li>`).join('')}</ul>
+    <div class="f-scroll"><table class="f-tbl"><thead><tr><th class="l">외기 (영업시간)</th>${cols.map(([k,l])=>`<th>${l}</th>`).join('')}</tr></thead><tbody>${bands.map(b=>`<tr data-brk><td class="l">${b}~${b+5}°C</td>${cols.map(([k])=>{ const P = cellOf(b,k); if(!P) return '<td style="color:var(--text3)">-</td>';
+      const t = fAvg(P.temps), tot = Object.values(P.set).reduce((a,c)=>a+c,0), s = tot ? Object.entries(P.set).sort((a,c)=>c[1]-a[1])[0][0] : '제어 없음', ck = k+'|'+b;
+      return `<td class="c" style="background:${fHeat(t)};cursor:${pdf?'default':'pointer'};${B.cell===ck?'outline:2px solid var(--info)':''}" ${pdf?'':`onclick="fBrCell('${ck}')"`}><b>${f1(t)}°C</b><small>${escHtml(s)} · ${Object.keys(P.stores).length}곳 ${P.days}일</small></td>`; }).join('')}</tr>`).join('')}</tbody></table></div>
+    ${B.cell && !pdf ? (()=>{ const [k,b] = B.cell.split('|'); const P = cellOf(+b,k); return P ? `<div style="margin-top:8px;font-size:13px;background:var(--info-bg);padding:8px 10px;border-radius:8px">${escHtml(fBrPatSentence(P))}</div>` : ''; })() : `<div style="margin-top:6px;font-size:11px;color:var(--text3)">${pdf?'칸: 영업시간 평균 온도 · 주로 쓴 설정 · 지점 수·일수':'칸을 누르면 그 조건의 설명이 나와요. 칸: 영업시간 평균 온도 · 주로 쓴 설정 · 지점 수·일수'}</div>`}`
+    : '<div style="font-size:13px;color:var(--text2)">날씨를 붙일 수 있는 온습도 데이터가 아직 없어요. 매장 위치(설정 → 매장 위치)가 지정된 지점만 날씨가 붙어요.</div>';
+  // 4) CS 분류
   const cats = {}; rows.forEach(r=>Object.entries(r.csCat).forEach(([c,n])=>{ (cats[c] = cats[c] || { n:0, st:[] }).n += n; cats[c].st.push([r.short, n]); }));
-  const att = rows.filter(r=>r.flags.length);
-  const desc = `<div class="setting-desc">기간 끝은 이 브랜드에서 가장 최근에 올린 온습도·제어 데이터 날짜예요 (없으면 오늘). 온도·설정은 온습도/제어 엑셀을 올린 지점만, 이상온도 알림과 CS는 전 지점을 세요. 지점 이름을 누르면 그 지점 분석으로 가요.</div>`;
-  const kpi = `<div class="f-stat-grid">
-    <div class="stat"><div class="stat-label">지점</div><div class="stat-val">${rows.length}곳</div><div style="font-size:11px;color:var(--text3)">온습도 데이터 ${withData.length}곳 · 제어 ${rows.filter(r=>r.ctlDays).length}곳</div></div>
-    <div class="stat"><div class="stat-label">영업시간 평균 (데이터 지점)</div><div class="stat-val">${withData.length?f1(fAvg(withData.map(r=>r.avg)))+'°C':'-'}</div><div style="font-size:11px;color:var(--text3)">${withData.length?'외기 '+f1(fAvg(withData.map(r=>r.out)))+'°C':'온습도 엑셀을 올린 지점이 없어요'}</div></div>
-    <div class="stat"><div class="stat-label">이상온도 알림</div><div class="stat-val" style="color:var(--danger)">${sum('bot')}건</div><div style="font-size:11px;color:var(--text3)">긴급 ${sum('urgent')}건 · ${rows.filter(r=>r.bot).length}곳</div></div>
-    <div class="stat"><div class="stat-label">CS</div><div class="stat-val">${sum('cs')}건</div><div style="font-size:11px;color:var(--text3)">${rows.filter(r=>r.cs).length}곳</div></div>
-    <div class="stat"><div class="stat-label">주의 지점</div><div class="stat-val" style="color:${att.length?'var(--warn)':'var(--text2)'}">${att.length}곳</div><div style="font-size:11px;color:var(--text3)">편차·온도 CS·미실행·알림</div></div>
-  </div>`;
-  const attBox = att.length ? `<div style="margin:12px 0 4px;font-weight:600;font-size:13px">⚠ 주의 지점</div>
-    <div class="f-scroll"><table class="f-tbl"><tbody>${att.slice(0,10).map(r=>`<tr><td class="l"><a href="javascript:void 0" data-k="${escAttr(r.k)}" onclick="fBrGo(this.dataset.k)" style="color:var(--info)">${escHtml(r.name)}</a></td><td class="l">${r.flags.map(f=>`<span class="badge badge-warn" style="margin-right:4px">${escHtml(f)}</span>`).join('')}${r.gapLo?`<span style="font-size:11px;color:var(--text3)"> 가장 낮은 공간 ${escHtml(r.gapLo)}</span>`:''}</td></tr>`).join('')}</tbody></table></div>` : '';
-  const catBox = Object.keys(cats).length ? `<div style="margin:12px 0 4px;font-weight:600;font-size:13px">🗂 CS 분류별</div>
-    <div class="row" style="gap:6px;flex-wrap:wrap">${Object.entries(cats).sort((a,b)=>b[1].n-a[1].n).map(([c,o])=>`<span class="badge badge-mute" style="font-size:12px" title="${escAttr(o.st.sort((a,b)=>b[1]-a[1]).map(([s,n])=>s+' '+n).join(', '))}"><b>${escHtml(c)} ${o.n}</b> · ${escHtml(o.st.sort((a,b)=>b[1]-a[1]).slice(0,3).map(([s,n])=>s+(n>1?' '+n:'')).join(', '))}</span>`).join('')}</div>` : '';
-  const patBox = `<div style="margin:12px 0 4px;font-weight:600;font-size:13px">🧠 브랜드 운영 패턴</div>` + (B.pat && B.pat.length
-    ? `<ul style="margin:0;padding-left:18px;font-size:13px;line-height:1.7">${B.pat.map(P=>`<li>${escHtml(fBrPatSentence(P))}</li>`).join('')}</ul>`
-    : `<div style="font-size:12px;color:var(--text3)">날씨·외기 조건이 같은 날이 2일 이상 모이면 문장이 생겨요. 매장 위치(설정 → 매장 위치)가 지정된 지점만 날씨를 붙일 수 있어요.</div>`);
-  const tbl = `<div style="margin:12px 0 4px;font-weight:600;font-size:13px">📋 지점별 비교</div>
-    <div class="f-scroll"><table class="f-tbl"><thead><tr><th class="l">지점</th><th>영업시간 평균</th><th>공간 편차</th><th>외기</th><th class="l">주로 쓴 설정</th><th>미실행</th><th>이상온도</th><th>CS</th></tr></thead><tbody>${rows.map(r=>`<tr${r.sensorDays||r.ctlDays||r.bot||r.cs?'':' style="color:var(--text3)"'}>
-      <td class="l"><a href="javascript:void 0" data-k="${escAttr(r.k)}" onclick="fBrGo(this.dataset.k)" style="color:inherit;text-decoration:underline dotted">${escHtml(B.sub?r.short:r.name)}</a>${r.flags.length?' ⚠':''}</td>
+  const csBody = Object.keys(cats).length ? `<table class="f-tbl"><tbody>${Object.entries(cats).sort((a,b)=>b[1].n-a[1].n).map(([c,o])=>`<tr data-brk><td class="l" style="width:120px"><b>${escHtml(c)}</b></td><td style="width:50px">${o.n}건</td><td class="l" style="white-space:normal;color:var(--text2)">${escHtml(o.st.sort((a,b)=>b[1]-a[1]).map(([s,n])=>s+(n>1?' '+n:'')).join(', '))}</td></tr>`).join('')}</tbody></table>`
+    : '<div style="font-size:13px;color:var(--text2)">이 기간 CS 기록이 없어요.</div>';
+  // 5) 지점 비교
+  const COLS = [['name','지점','l'],['avg','영업시간 평균'],['gap','공간 편차'],['out','외기'],['set','주로 쓴 설정','l'],['nxPct','미실행'],['bot','이상온도'],['cs','CS']];
+  const val = (r,k)=>k==='score' ? r.score : k==='name' ? r.name : k==='set' ? (r.setPct||null) : r[k];
+  const sorted = rows.slice().sort((a,b)=>{ const x = val(a,B.sort), y = val(b,B.sort); if(x==null && y==null) return 0; if(x==null) return 1; if(y==null) return -1; return (typeof x==='string' ? x.localeCompare(y,'ko') : x-y)*B.dir || b.bot-a.bot; });
+  const tShow = pdf || B.showAll ? sorted : sorted.slice(0,10);
+  const tblBody = `<div class="f-scroll"><table class="f-tbl"><thead><tr>${COLS.map(([k,l,c])=>`<th class="${c||''}" style="${pdf?'':'cursor:pointer'}" ${pdf?'':`onclick="fBrSort('${k}')"`}>${l}${B.sort===k?(B.dir>0?' ▲':' ▼'):''}</th>`).join('')}</tr></thead><tbody>${tShow.map(r=>`<tr data-brk${r.sensorDays||r.ctlDays||r.bot||r.cs?'':' style="color:var(--text3)"'}>
+      <td class="l"><a href="javascript:void 0" data-k="${escAttr(r.k)}" onclick="fBrGo(this.dataset.k)" style="color:inherit;text-decoration:underline dotted">${escHtml(B.sub?r.short:r.name)}</a>${r.flags.length?' <span style="color:var(--warn)">⚠</span>':''}</td>
       <td>${r.avg!=null?f1(r.avg)+'°C':'-'}</td><td>${r.gap!=null?f1(r.gap):'-'}</td><td>${r.out!=null?f1(r.out):'-'}</td>
       <td class="l">${r.set?`${escHtml(r.set)} <span style="color:var(--text3);font-size:11px">${r.setPct}% · ${escHtml(r.who)}</span>`:'-'}</td>
-      <td>${r.cmd?`${r.notExec}/${r.cmd}`:'-'}</td><td>${r.bot||'-'}${r.urgent?` <span style="color:var(--danger)">(긴급 ${r.urgent})</span>`:''}</td>
-      <td class="l">${r.cs?Object.entries(r.csCat).map(([c,n])=>`${escHtml(c)} ${n}`).join(', '):'-'}</td></tr>`).join('')}</tbody></table></div>`;
-  el.innerHTML = head + desc + kpi + attBox + catBox + patBox + tbl;
+      <td>${r.cmd?Math.round(r.nxPct)+'%':'-'}</td><td>${r.bot?r.bot.toLocaleString():'-'}${r.urgent?` <span style="color:var(--danger);font-size:11px">긴급 ${r.urgent}</span>`:''}</td>
+      <td>${r.cs||'-'}</td></tr>`).join('')}</tbody></table></div>
+    ${!pdf && rows.length>10?`<button class="btn btn-sm" style="margin-top:8px" onclick="F.br.showAll=!F.br.showAll;fRenderBrandReport()">${B.showAll?'10곳만 보기':`전체 ${rows.length}곳 보기`}</button>`:''}`;
+  root.innerHTML = ctrl + `<div id="brand-report">` + top +
+    fBrSec('att', '⚠ 주의 지점', `${att.length}곳 · ${attSub}`, attBody, pdf) +
+    fBrSec('pat', '🧠 운영 패턴', '날씨 × 외기 구간별, 여러 지점을 합친 결과', patBody, pdf) +
+    fBrSec('cs', '🗂 CS 분류별', `${sum('cs')}건`, csBody, pdf) +
+    fBrSec('tbl', '📋 지점별 비교', pdf ? `${rows.length}곳` : '열 제목을 누르면 정렬 · 지점 이름을 누르면 지점 분석으로', tblBody, pdf) +
+    (pdf ? `<div style="font-size:11px;color:var(--text3);margin-top:6px">온도·설정은 온습도/제어 엑셀을 올린 지점만, 이상온도 알림과 CS는 전 지점 기준 · 생성 ${localDateStr(Date.now())}</div>` : '') + `</div>`;
+}
+function fLoadScript(src){ return new Promise((res, rej)=>{ if(document.querySelector(`script[src="${src}"]`)) return res(); const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = ()=>rej(new Error('load')); document.head.appendChild(s); }); }
+// PDF: 모든 섹션을 펼친 화면을 이미지로 찍어 A4 세로로 나눔 (행 중간에서 잘리지 않게 data-brk 경계에서 자름)
+async function fBrPdf(){
+  const btn = document.getElementById('br-pdf-btn'); if(btn){ btn.disabled = true; btn.textContent = 'PDF 만드는 중...'; }
+  try{
+    await fLoadScript('https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js');
+    await fLoadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
+    const root = document.getElementById('brand-root'), oldW = root.style.width;
+    root.style.width = '1000px';
+    fRenderBrandReport(true);
+    const el = document.getElementById('brand-report');
+    const base = el.getBoundingClientRect().top;
+    const cuts = [...el.querySelectorAll('[data-brk]')].map(n=>n.getBoundingClientRect().bottom - base).sort((a,b)=>a-b);
+    const canvas = await html2canvas(el, { scale:2, backgroundColor:'#ffffff', useCORS:true, windowWidth:1100 });
+    const pxW = el.offsetWidth, scale = canvas.width / pxW;
+    const pdfDoc = new window.jspdf.jsPDF('p', 'mm', 'a4'), pw = 210, ph = 297, m = 10, cw = pw-2*m;
+    const pageCss = (ph-2*m) * pxW / cw; // 한 쪽에 들어가는 화면 높이(px)
+    let y = 0, first = true; const H = el.offsetHeight;
+    while(y < H - 1){
+      let end = Math.min(H, y + pageCss);
+      if(end < H){ const c = cuts.filter(v=>v>y+50 && v<=end).pop(); if(c) end = c; }
+      const sliceH = Math.ceil((end-y)*scale), part = document.createElement('canvas');
+      part.width = canvas.width; part.height = sliceH;
+      part.getContext('2d').drawImage(canvas, 0, Math.floor(y*scale), canvas.width, sliceH, 0, 0, canvas.width, sliceH);
+      if(!first) pdfDoc.addPage(); first = false;
+      pdfDoc.addImage(part.toDataURL('image/jpeg', 0.92), 'JPEG', m, m, cw, (end-y)*cw/pxW);
+      y = end;
+    }
+    pdfDoc.save(`brand-report_${F.br.from}_${F.br.to}.pdf`);
+    root.style.width = oldW;
+  }catch(e){
+    alert('PDF를 만들지 못했어요. 인터넷 연결을 확인하고 다시 시도해주세요.');
+  }
+  document.getElementById('brand-root').style.width = '';
+  fRenderBrandReport();
 }
 
 function renderFocusTab(){
