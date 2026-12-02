@@ -4094,6 +4094,19 @@ function fIntervals(from, to){
   });
   return out.sort((a,b)=>(a.date+String(a.s).padStart(4,'0')).localeCompare(b.date+String(b.s).padStart(4,'0')));
 }
+// 제어 이력으로 영업시간 추정: 최근 28일 중 가동 기록이 있는 날의 첫 가동 시각·마지막 종료 시각 중앙값
+function fEstimateOp(){
+  const dates = Object.keys(fCtlDays()).sort().slice(-28);
+  if(!dates.length) return null;
+  const iv = fIntervals(dates[0], dates[dates.length-1]), byDay = {};
+  iv.forEach(x=>{ const d = byDay[x.date] = byDay[x.date] || { s:1e9, e:-1 }; d.s = Math.min(d.s, x.s); d.e = Math.max(d.e, x.e); });
+  const days = Object.values(byDay); if(days.length < 3) return null;
+  const med = a=>{ a = a.slice().sort((x,y)=>x-y); return a[Math.floor(a.length/2)]; };
+  const ends = days.filter(d=>d.e < 24*60).map(d=>d.e); // 밤새 켜둔 날은 종료 시각에서 뺌
+  const from = Math.floor(med(days.map(d=>d.s))/60), to = ends.length ? Math.min(23, Math.round(med(ends)/60)) : from;
+  return { from, to, n: days.length };
+}
+function fApplyEstOp(){ const e = fEstimateOp(); if(!e) return; fSaveProfile('op24', false); fSaveProfile('opFrom', e.from); fSaveProfile('opTo', e.to); }
 function fHm(min){ return pad2(Math.floor(min/60))+':'+pad2(min%60); }
 
 function fAnalyze(){
@@ -4654,6 +4667,8 @@ function renderFocusProfile(meta){
     <div class="row" style="margin-bottom:10px;font-size:13px">영업시간
       <label style="display:flex;gap:5px;align-items:center;cursor:pointer"><input type="checkbox" ${p.op24?'checked':''} onchange="fSaveProfile('op24', this.checked)"> 24시간 영업</label>
       ${p.op24 ? '' : `<input type="number" min="0" max="24" value="${fOpRaw()[0]}" style="width:64px" onchange="fSaveProfile('opFrom', this.value)"> 시 ~ <input type="number" min="0" max="24" value="${fOpRaw()[1]}" style="width:64px" onchange="fSaveProfile('opTo', this.value)"> 시`}
+      <a class="btn btn-sm" style="text-decoration:none" target="_blank" rel="noopener" href="https://map.naver.com/p/search/${encodeURIComponent(fStoreName())}">네이버 지도에서 확인</a>
+      ${(()=>{ const e = fEstimateOp(); return e ? `<span class="f-auto">제어 이력 추정 <b>${e.from}시~${e.to}시</b> (가동한 ${e.n}일 기준, 첫 가동·마지막 종료 중앙값)</span>${(!p.op24 && fOpRaw()[0]===e.from && fOpRaw()[1]===e.to) ? '' : `<button class="btn btn-sm" onclick="fApplyEstOp()">추정값 적용</button>`}` : ''; })()}
       <span class="f-auto">계산 기준: <b>${escHtml(op.label)}</b>${!p.op24 && op.is24 ? ' (시작과 끝이 같아서 24시간으로 봤어요)' : ''}${op[1]<op[0] && !op.is24 ? ' · 자정 넘는 시간은 같은 날짜의 새벽으로 계산해요' : ''}</span></div>
     <div style="font-size:12px;font-weight:600;margin-bottom:4px">구조 요인 <span class="f-auto">(현장 점검 기록에서 체크해도 여기 반영돼요)</span></div>
     ${(()=>{ const sps = fSpaces(meta); const on = fStructList().filter(([k])=>struct[k]); if(!on.length) return '';
@@ -4907,6 +4922,8 @@ function fCopyDraft(btn){
   const t = btn.closest('.f-ev').querySelector('.f-draft').textContent;
   navigator.clipboard.writeText(t).then(()=>{ btn.textContent = '복사됨'; setTimeout(()=>btn.textContent='복사', 1500); }).catch(()=>{ btn.textContent = '복사 실패'; });
 }
+function fToggleRecCat(c){ const s = new Set(F.recCats||[]); s.has(c) ? s.delete(c) : s.add(c); F.recCats = [...s]; renderFocusRecords(F.lastA); }
+function fToggleRecFold(){ try{ localStorage.setItem('focusRecFold', localStorage.getItem('focusRecFold')==='1' ? '0' : '1'); }catch(e){} renderFocusRecords(F.lastA); }
 function fToggleRecAll(){ F.recAll = !F.recAll; renderFocusRecords(F.lastA); }
 function renderFocusRecords(A){
   const el = document.getElementById('focus-records'); if(!el) return;
@@ -4917,11 +4934,19 @@ function renderFocusRecords(A){
   const list = F.recAll ? all : all.filter(inRange);
   const hidden = all.length - list.length;
   const tb = t=>t==='CS'?'badge-danger':t==='현장 점검'?'badge-info':'badge-ok';
-  const cats = {}; list.filter(r=>r.type==='CS').forEach(r=>cats[r.cat||'기타'] = (cats[r.cat||'기타']||0)+1);
+  // 분류 칩: CS는 분류별, 나머지는 유형(현장 점검·조치)별. 여러 개 골라서 보기
+  const catOf = r=>r.type==='CS' ? (r.cat||'기타') : r.type;
+  const cats = {}; list.forEach(r=>cats[catOf(r)] = (cats[catOf(r)]||0)+1);
+  F.recCats = (F.recCats||[]).filter(c=>cats[c]);
+  const sel = new Set(F.recCats), shown = sel.size ? list.filter(r=>sel.has(catOf(r))) : list;
+  let fold = false; try{ fold = localStorage.getItem('focusRecFold')==='1'; }catch(e){}
   const head = `<div class="row" style="justify-content:space-between;margin-bottom:8px;font-size:12px;color:var(--text2)">
-    <span>${F.recAll?'전체':'이 기간'} 기록 ${list.length}건${Object.keys(cats).length?' · CS '+Object.entries(cats).sort((a,b)=>b[1]-a[1]).map(([c,n])=>`${escHtml(c)} ${n}`).join(' · '):''}</span>
-    ${hidden||F.recAll?`<button class="btn btn-sm" onclick="fToggleRecAll()">${F.recAll?'이 기간만 보기':`기간 밖 기록 ${hidden}건도 보기`}</button>`:''}</div>`;
-  el.innerHTML = head + (list.length ? list.map(r=>{
+    <span>${F.recAll?'전체':'이 기간'} 기록 ${list.length}건${sel.size?` 중 <b>${shown.length}건</b> 보는 중`:''}</span>
+    <span class="row" style="gap:6px">${hidden||F.recAll?`<button class="btn btn-sm" onclick="fToggleRecAll()">${F.recAll?'이 기간만 보기':`기간 밖 기록 ${hidden}건도 보기`}</button>`:''}
+    <button class="btn btn-sm" onclick="fToggleRecFold()">${fold?'▼ 펼치기':'▲ 접기'}</button></span></div>
+    ${Object.keys(cats).length>1 && !fold ? `<div class="row" style="gap:6px;margin-bottom:10px"><button class="f-chip ${sel.size?'':'on'}" style="padding:3px 10px;font-size:12px" onclick="F.recCats=[];renderFocusRecords(F.lastA)">전체 ${list.length}</button>${Object.entries(cats).sort((a,b)=>b[1]-a[1]).map(([c,n])=>`<button class="f-chip ${sel.has(c)?'on':''}" style="padding:3px 10px;font-size:12px" data-c="${escAttr(c)}" onclick="fToggleRecCat(this.dataset.c)">${escHtml(c)} ${n}</button>`).join('')}</div>` : ''}`;
+  if(fold){ el.innerHTML = head; return; }
+  el.innerHTML = head + (shown.length ? shown.map(r=>{
     const structTxt = fStructList().filter(([k])=>r.struct && r.struct[k]).map(([k,l])=>l);
     const title = r.src==='CRM' ? (r.text||'') : (fSumm(r.text, 1, 80) || r.text || '');
     const resLine = r.src==='CRM' ? r.resultSum : fSumm(r.cause, 2, 140);
