@@ -4345,7 +4345,6 @@ function fRenderChips(){
   const q = normStore(document.getElementById('focus-store-q')?.value||'').toLowerCase();
   document.getElementById('focus-brands').innerHTML = Object.keys(brands).length
     ? Object.keys(brands).sort((a,b)=>a.localeCompare(b,'ko')).map(b=>`<button class="f-chip ${b===F.brand&&!q?'on':''}" data-b="${escAttr(b)}" onclick="document.getElementById('focus-store-q').value='';fSelectBrand(this.dataset.b)">${escHtml(b)}<small>${brands[b].length}곳</small></button>`).join('')
-      + (F.brand && !q ? `<button class="btn btn-sm" style="margin-left:auto" onclick="fOpenBrandReport()">📊 ${escHtml(F.sub||F.brand)} 종합 레포트</button>` : '')
     : '<span style="font-size:12px;color:var(--text3)">아직 집중 매장이 없어요. 위에 지점이나 그룹(예: 롯데GRS 리프)을 추가하거나, 온습도 엑셀을 올리면 장소명으로 자동 추가돼요.</span>';
   let list = q ? stores.filter(([k,s])=>normStore(s.name).toLowerCase().includes(q) || normStore(s.brand).toLowerCase().includes(q)) : (brands[F.brand]||[]);
   // 그룹 안에 브랜드가 여러 개면(롯데리아·엔제리너스·크리스피크림도넛) 좁히기 칩
