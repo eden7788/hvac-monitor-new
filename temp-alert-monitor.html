@@ -3638,6 +3638,23 @@ function fOpRaw(){
 }
 // 분석은 1시간 칸 단위라, 영업시간이 30분 이상 걸친 칸을 넣는다 (06:30 시작 → 6시 칸 포함, 21:30 마감 → 21시 칸 포함)
 // 시작=끝 또는 24시간 체크 → 하루 전부, 끝<시작 → 자정 넘김(같은 날짜의 새벽으로 계산)
+// 직접 입력: "09:30", "9:30", "0930", "930", "9", "24:00"(=자정) 모두 받음. 잘못된 값이면 원래 값으로 되돌림
+function fParseHm(v){
+  const s = String(v||'').trim().replace(/[시분.\s]/g, m=>m==='시'||m==='.'?':':'').replace(/:$/,'');
+  let h, m;
+  let r = s.match(/^(\d{1,2}):(\d{1,2})$/);
+  if(r){ h = +r[1]; m = +r[2]; }
+  else if(/^\d{1,4}$/.test(s)){ if(s.length<=2){ h = +s; m = 0; } else { h = +s.slice(0, s.length-2); m = +s.slice(-2); } }
+  else return null;
+  if(h===24 && m===0) h = 0;
+  if(h>23 || m>59) return null;
+  return pad2(h)+':'+pad2(m);
+}
+function fSetOpTime(field, el){
+  const v = fParseHm(el.value);
+  if(!v){ el.style.borderColor = 'var(--danger)'; el.title = '09:30처럼 24시간제로 입력해주세요'; setTimeout(()=>{ el.value = fMinToHm(fOpRaw()[field==='opStart'?0:1]); el.style.borderColor = ''; }, 1200); return; }
+  el.value = v; fSaveProfile(field, v);
+}
 function fOp(){
   const o = fOpRaw(), p = fProfile();
   let hours, label;
@@ -4974,7 +4991,7 @@ function renderFocusProfile(meta){
     <div class="setting-desc">한 번 정해두면 매주 분석과 CS 근거 카드에 계속 쓰여요. 바꾸면 바로 저장돼요.</div>
     <div class="row" style="margin-bottom:10px;font-size:13px">영업시간
       <label style="display:flex;gap:5px;align-items:center;cursor:pointer"><input type="checkbox" ${p.op24?'checked':''} onchange="fSaveProfile('op24', this.checked)"> 24시간 영업</label>
-      ${p.op24 ? '' : `<input type="time" step="1800" value="${fMinToHm(fOpRaw()[0])}" style="width:110px" onchange="fSaveProfile('opStart', this.value)"> ~ <input type="time" step="1800" value="${fMinToHm(fOpRaw()[1])}" style="width:110px" onchange="fSaveProfile('opEnd', this.value)"> <span class="f-auto">마감 시각</span>`}
+      ${p.op24 ? '' : `<input type="text" inputmode="numeric" placeholder="09:30" maxlength="5" value="${fMinToHm(fOpRaw()[0])}" style="width:76px;min-width:76px;text-align:center;padding:4px 6px" onchange="fSetOpTime('opStart', this)"> ~ <input type="text" inputmode="numeric" placeholder="19:30" maxlength="5" value="${fMinToHm(fOpRaw()[1])}" style="width:76px;min-width:76px;text-align:center;padding:4px 6px" onchange="fSetOpTime('opEnd', this)"> <span class="f-auto">24시간제 · 마감 시각</span>`}
       <a class="btn btn-sm" style="text-decoration:none" target="_blank" rel="noopener" href="https://map.naver.com/p/search/${encodeURIComponent(fStoreName())}">네이버 지도에서 확인</a>
       ${(()=>{ const e = fEstimateOp(); return e ? `<span class="f-auto">제어 이력 추정 <b>${fMinToHm(e.from)}~${fMinToHm(e.to)}</b> (가동한 ${e.n}일 기준, 첫 가동·마지막 종료 중앙값)</span>${(!p.op24 && fOpRaw()[0]===e.from && fOpRaw()[1]===e.to) ? '' : `<button class="btn btn-sm" onclick="fApplyEstOp()">추정값 적용</button>`}` : ''; })()}
       <span class="f-auto">계산 기준: <b>${escHtml(op.label)}</b>${op.is24?'':` (분석 칸 ${op.hours[0]}~${op.hours[op.hours.length-1]}시, 30분 이상 걸친 시간 포함)`}${!p.op24 && op.is24 ? ' (시작과 끝이 같아서 24시간으로 봤어요)' : ''}${op[1]<op[0] && !op.is24 ? ' · 자정 넘는 시간은 같은 날짜의 새벽으로 계산해요' : ''}</span></div>
