@@ -3627,15 +3627,28 @@ function fTabActive(){ const t = document.getElementById('tab-focus'); return !!
 function fStoreName(){ return F.store && F.stores[F.store] ? F.stores[F.store].name : ''; }
 function fShortName(name){ const b = brandOf(name); const r = String(name||'').trim().slice(b.length).trim(); return r || name; }
 function fProfile(){ return F.profile[F.store] || {}; }
-function fOpRaw(){ const p = fProfile(); const n = (v,d)=> v===''||v==null||isNaN(+v) ? d : Math.max(0, Math.min(23, Math.round(+v))); return [n(p.opFrom,10), n(p.opTo,21)]; }
-// 끝 시각이 시작보다 같거나 빠르면(예: 0~0) 잘못 들어간 값으로 보고 기본 10~21시를 쓴다
-// 영업시간: 24시간 체크 또는 시작=끝 → 0~23시 전부, 끝<시작 → 자정 넘김(예: 18~익일 2시, 같은 날짜의 0~2시로 계산)
+// 영업시간은 분 단위(예: 06:30~21:30). opStart/opEnd = "HH:MM"(끝 = 마감 시각)
+function fHmToMin(v){ const m = String(v||'').match(/^(\d{1,2}):(\d{2})$/); return m ? Math.min(1439, (+m[1])*60 + (+m[2])) : null; }
+function fMinToHm(m){ m = ((m%1440)+1440)%1440; return pad2(Math.floor(m/60))+':'+pad2(m%60); }
+function fOpRaw(){
+  // 예전 값: opFrom~opTo는 '그 시각 칸까지 포함'이었으므로 마감 = opTo+1시 (기본 10~21시 칸 = 10:00~22:00)
+  const p = fProfile(), n = (v,d)=> v===''||v==null||isNaN(+v) ? d : Math.max(0, Math.min(23, Math.round(+v)));
+  const s = fHmToMin(p.opStart), e = fHmToMin(p.opEnd), of = n(p.opFrom,10), ot = n(p.opTo,21);
+  return [s!=null ? s : of*60, e!=null ? e : (of===ot ? of*60 : ((ot+1)*60) % 1440)];
+}
+// 분석은 1시간 칸 단위라, 영업시간이 30분 이상 걸친 칸을 넣는다 (06:30 시작 → 6시 칸 포함, 21:30 마감 → 21시 칸 포함)
+// 시작=끝 또는 24시간 체크 → 하루 전부, 끝<시작 → 자정 넘김(같은 날짜의 새벽으로 계산)
 function fOp(){
   const o = fOpRaw(), p = fProfile();
   let hours, label;
   if(p.op24 || o[0]===o[1]){ hours = Array.from({length:24},(_,h)=>h); label = '24시간'; }
-  else if(o[1] > o[0]){ hours = []; for(let h=o[0]; h<=o[1]; h++) hours.push(h); label = `${o[0]}~${o[1]}시`; }
-  else { hours = []; for(let h=o[0]; h<=23; h++) hours.push(h); for(let h=0; h<=o[1]; h++) hours.push(h); label = `${o[0]}시~익일 ${o[1]}시`; }
+  else {
+    const spans = o[1] > o[0] ? [[o[0], o[1]]] : [[o[0], 1440], [0, o[1]]];
+    hours = [];
+    for(let h=0; h<24; h++){ const ov = spans.reduce((s,[a,b])=>s+Math.max(0, Math.min(b, h*60+60)-Math.max(a, h*60)), 0); if(ov>=30) hours.push(h); }
+    if(o[1] < o[0]) hours.sort((a,b)=>((a*60<o[0]?a+24:a)-(b*60<o[0]?b+24:b)));
+    label = o[1] > o[0] ? `${fMinToHm(o[0])}~${fMinToHm(o[1])}` : `${fMinToHm(o[0])}~익일 ${fMinToHm(o[1])}`;
+  }
   const r = [o[0], o[1]]; r.hours = hours; r.label = label; r.is24 = hours.length===24; return r;
 }
 function fSensorDays(){ return F.sensor[F.store] || {}; }
@@ -4131,10 +4144,10 @@ function fEstimateOp(){
   const days = Object.values(byDay); if(days.length < 3) return null;
   const med = a=>{ a = a.slice().sort((x,y)=>x-y); return a[Math.floor(a.length/2)]; };
   const ends = days.filter(d=>d.e < 24*60).map(d=>d.e); // 밤새 켜둔 날은 종료 시각에서 뺌
-  const from = Math.floor(med(days.map(d=>d.s))/60), to = ends.length ? Math.min(23, Math.round(med(ends)/60)) : from;
+  const from = Math.floor(med(days.map(d=>d.s))/30)*30, to = ends.length ? Math.min(1410, Math.round(med(ends)/30)*30) : from; // 30분 단위
   return { from, to, n: days.length };
 }
-function fApplyEstOp(){ const e = fEstimateOp(); if(!e) return; fSaveProfile('op24', false); fSaveProfile('opFrom', e.from); fSaveProfile('opTo', e.to); }
+function fApplyEstOp(){ const e = fEstimateOp(); if(!e) return; fSaveProfile('op24', false); fSaveProfile('opStart', fMinToHm(e.from)); fSaveProfile('opEnd', fMinToHm(e.to)); }
 function fHm(min){ return pad2(Math.floor(min/60))+':'+pad2(min%60); }
 
 function fAnalyze(){
@@ -4961,10 +4974,10 @@ function renderFocusProfile(meta){
     <div class="setting-desc">한 번 정해두면 매주 분석과 CS 근거 카드에 계속 쓰여요. 바꾸면 바로 저장돼요.</div>
     <div class="row" style="margin-bottom:10px;font-size:13px">영업시간
       <label style="display:flex;gap:5px;align-items:center;cursor:pointer"><input type="checkbox" ${p.op24?'checked':''} onchange="fSaveProfile('op24', this.checked)"> 24시간 영업</label>
-      ${p.op24 ? '' : `<input type="number" min="0" max="24" value="${fOpRaw()[0]}" style="width:64px" onchange="fSaveProfile('opFrom', this.value)"> 시 ~ <input type="number" min="0" max="24" value="${fOpRaw()[1]}" style="width:64px" onchange="fSaveProfile('opTo', this.value)"> 시`}
+      ${p.op24 ? '' : `<input type="time" step="1800" value="${fMinToHm(fOpRaw()[0])}" style="width:110px" onchange="fSaveProfile('opStart', this.value)"> ~ <input type="time" step="1800" value="${fMinToHm(fOpRaw()[1])}" style="width:110px" onchange="fSaveProfile('opEnd', this.value)"> <span class="f-auto">마감 시각</span>`}
       <a class="btn btn-sm" style="text-decoration:none" target="_blank" rel="noopener" href="https://map.naver.com/p/search/${encodeURIComponent(fStoreName())}">네이버 지도에서 확인</a>
-      ${(()=>{ const e = fEstimateOp(); return e ? `<span class="f-auto">제어 이력 추정 <b>${e.from}시~${e.to}시</b> (가동한 ${e.n}일 기준, 첫 가동·마지막 종료 중앙값)</span>${(!p.op24 && fOpRaw()[0]===e.from && fOpRaw()[1]===e.to) ? '' : `<button class="btn btn-sm" onclick="fApplyEstOp()">추정값 적용</button>`}` : ''; })()}
-      <span class="f-auto">계산 기준: <b>${escHtml(op.label)}</b>${!p.op24 && op.is24 ? ' (시작과 끝이 같아서 24시간으로 봤어요)' : ''}${op[1]<op[0] && !op.is24 ? ' · 자정 넘는 시간은 같은 날짜의 새벽으로 계산해요' : ''}</span></div>
+      ${(()=>{ const e = fEstimateOp(); return e ? `<span class="f-auto">제어 이력 추정 <b>${fMinToHm(e.from)}~${fMinToHm(e.to)}</b> (가동한 ${e.n}일 기준, 첫 가동·마지막 종료 중앙값)</span>${(!p.op24 && fOpRaw()[0]===e.from && fOpRaw()[1]===e.to) ? '' : `<button class="btn btn-sm" onclick="fApplyEstOp()">추정값 적용</button>`}` : ''; })()}
+      <span class="f-auto">계산 기준: <b>${escHtml(op.label)}</b>${op.is24?'':` (분석 칸 ${op.hours[0]}~${op.hours[op.hours.length-1]}시, 30분 이상 걸친 시간 포함)`}${!p.op24 && op.is24 ? ' (시작과 끝이 같아서 24시간으로 봤어요)' : ''}${op[1]<op[0] && !op.is24 ? ' · 자정 넘는 시간은 같은 날짜의 새벽으로 계산해요' : ''}</span></div>
     <div style="font-size:12px;font-weight:600;margin-bottom:4px">구조 요인 <span class="f-auto">(현장 점검 기록에서 체크해도 여기 반영돼요)</span></div>
     ${(()=>{ const sps = fSpaces(meta); const on = fStructList().filter(([k])=>struct[k]); if(!on.length) return '';
       return `<div style="border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-bottom:8px;background:var(--surface2)"><div class="f-auto" style="margin-bottom:4px">체크한 요인의 적용 공간 — 고르지 않으면 지점 전체예요. CS 근거에는 그 공간 요인만 붙어요.</div>${on.map(([k,label])=>{ const cur = fStructSpaces(k);
