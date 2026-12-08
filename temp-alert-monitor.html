@@ -162,6 +162,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:#888}
       <input type="file" id="report-file" accept=".html,.htm" multiple onchange="ingestFile(this)">
       <div class="drop-hint">여러 파일을 한 번에 선택(Ctrl·Shift)하거나 여기로 끌어다 놓으세요. 날짜·시간대는 리포트 안에서 자동으로 찾아요.</div>
     </div>
+    <div class="status-line" id="auto-status" style="color:var(--text2)">🤖 자동 수집: 확인 중...</div>
     <div class="status-line" id="fetch-status"></div>
   </div>
 
@@ -466,6 +467,7 @@ const controlNoteRef = db.ref('/tempControlNotes');
 const controlStatusRef = db.ref('/tempControlStatus');     // 제어 이력 탭 매장별 판단 상태·메모 (사람이 정함)
 const controlStatusLogRef = db.ref('/tempControlStatusLog'); // 판단 상태 변경 기록      // 제어 이력 탭 매장별 특이사항 {매장키: {id: {text, by, at, store}}}
 const storeLocRef = db.ref('/tempStoreLocation');        // 매장 위치 (사람이 확인·수정한 것만, 외기 온도용)
+const inboxRef = db.ref('/tempAlertInbox');              // 자동 수집 대기함 (Apps Script가 S3에서 받아 넣음 → 앱이 처리 후 삭제)
 const weatherRef = db.ref('/tempWeather');               // 격자별·날짜별 시간당 기온 (지난 날짜만 저장)         // 예전 키(매장명+위치) → 새 키(storeId+sensorId) 연결표
 
 let state = {
@@ -618,6 +620,53 @@ async function ingestReportFiles(files){
     if(last.hour!=='2400') document.getElementById('rpt-hour').value = last.hour; // 24시는 선택 목록에 없어서 그대로 둠
     document.getElementById('last-sync').textContent = `마지막 수집: ${last.date} ${fmtHour(last.hour)}${ok>1?` 외 ${ok-1}개`:''}`;
   }
+}
+
+// ---------- 자동 수집 (Apps Script → /tempAlertInbox → 기존 업로드 처리) ----------
+// 대기함 항목을 파일처럼 만들어 ingestReportFiles에 넘기므로, 파싱·저장 방식은 수동 업로드와 완전히 같다.
+let inboxBusy = false, inboxTimer = null, inboxPending = {};
+function scheduleInboxProcess(){
+  clearTimeout(inboxTimer);
+  inboxTimer = setTimeout(processInbox, 1500); // 여러 건이 연달아 들어오면 한 번에 처리
+}
+async function processInbox(){
+  if(inboxBusy){ scheduleInboxProcess(); return; }
+  const entries = Object.entries(inboxPending).filter(([k,v])=>v && v.html && !v.failed);
+  if(!entries.length) return;
+  inboxBusy = true;
+  inboxPending = {};
+  try{
+    const files = entries.map(([k,v])=>new File([v.html], v.fileName || (k+'.html'), { type:'text/html' }));
+    await ingestReportFiles(files);
+    const statusText = document.getElementById('fetch-status').textContent;
+    setStatus('🤖 자동 수집으로 들어온 리포트 처리\n'+statusText);
+    // 처리된 건 대기함에서 삭제, 실패한 건 표시만 해두고 남김 (Apps Script가 같은 회차를 계속 다시 넣지 않도록)
+    const upd = {};
+    entries.forEach(([k,v])=>{
+      // 대기함 키 또는 리포트 안에서 읽은 날짜·시간대 중 하나라도 저장돼 있으면 처리된 것으로 봄
+      const dh = detectReportDateHour(v.fileName||'', v.html);
+      const saved = Object.keys(state.history).some(h=>safeKeyStr(h)===k) || (dh && state.history[dh.date+' '+dh.hour]);
+      if(saved) upd[k] = null; else { upd[k+'/failed'] = true; upd[k+'/html'] = null; }
+    });
+    await inboxRef.update(upd);
+  }catch(e){
+    console.error('자동 수집 처리 오류:', e);
+  }finally{
+    inboxBusy = false;
+    updateAutoStatus();
+  }
+}
+function updateAutoStatus(){
+  const el = document.getElementById('auto-status');
+  if(!el) return;
+  const keys = Object.keys(state.history).sort();
+  const last = keys.length ? state.history[keys[keys.length-1]] : null;
+  // 직접 올려서 저장된 회차는 실패 목록에서 정리
+  Object.keys(state.inboxFailed||{}).forEach(k=>{ if(Object.keys(state.history).some(h=>safeKeyStr(h)===k)){ delete state.inboxFailed[k]; inboxRef.child(k).remove().catch(()=>{}); } });
+  const pretty = k=>{ const m = k.match(/^(\d{4})_(\d{2})_(\d{2})_(\d{4})$/); return m ? `${m[2]}/${m[3]} ${fmtHour(m[4])}` : k; };
+  const failed = Object.keys(state.inboxFailed||{}).sort().map(pretty);
+  el.textContent = '🤖 자동 수집 켜짐 · 최근 회차 '+(last ? mmdd(last.date)+' '+fmtHour(last.hour) : '없음')
+    + (failed.length ? ' · ⚠ 처리 못 한 회차 '+failed.length+'개('+failed.join(', ')+') — 해당 파일을 직접 올려주세요' : '');
 }
 
 // 파일을 끌어다 놓아서 올리기
@@ -5620,6 +5669,7 @@ function init(){
       state.history = {};
       Object.values(v).forEach(h=>{ state.history[h.date+' '+h.hour] = h; });
       renderHistoryList();
+      updateAutoStatus();
       // 최초 진입 시, 조회 날짜(기본 오늘)에 해당하는 리포트가 이미 있으면 자동으로 대시보드를 채워줌
       if(firstHistLoad){
         firstHistLoad = false;
@@ -5665,6 +5715,15 @@ function init(){
     rerenderViews();
   });
   keyAliasRef.on('value', snap=>{ state.keyAlias = snap.val() || {}; rerenderViews(); });
+  // 자동 수집 대기함: 앱을 열 때 쌓여 있던 것 + 열어둔 동안 새로 들어오는 것 모두 처리
+  state.inboxFailed = {};
+  inboxRef.on('child_added', snap=>{
+    const v = snap.val();
+    if(v && v.failed){ state.inboxFailed[snap.key] = true; updateAutoStatus(); return; }
+    inboxPending[snap.key] = v; scheduleInboxProcess();
+  });
+  inboxRef.on('child_removed', snap=>{ delete state.inboxFailed[snap.key]; updateAutoStatus(); });
+  inboxRef.on('child_changed', snap=>{ const v = snap.val(); if(v && v.failed){ state.inboxFailed[snap.key] = true; updateAutoStatus(); } });
   controlStatusRef.on('value', snap=>{
     state.controlStatus = snap.val() || {};
     const tab = document.getElementById('tab-control');
