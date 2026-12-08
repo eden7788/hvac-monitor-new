@@ -3948,8 +3948,18 @@ function fFileStore(rows){
   const r = rows.find(x=>x['장소명'] && String(x['장소명']).trim());
   return r ? String(r['장소명']).trim() : '';
 }
+// 장소명 칸이 비어 있으면 파일 이름에서 지점명을 찾음
+// 예: "다우닝_강서점_전체_공간_2026-11-08_2026-12-08_컨트롤러_제어_이력.xlsx" → "다우닝 강서점"
+function fNameStore(fname){
+  let s = String(fname||'').replace(/\.(xlsx|xls|csv)$/i,'').replace(/\s*\(\d+\)$/,'');
+  s = s.split(/_(?=전체|20\d\d[-._]?\d\d|\d{8}|컨트롤러|센서|온습도|제어|기기)/)[0].replace(/_/g,' ').replace(/\s+/g,' ').trim();
+  if(s.length<2) return '';
+  const hit = Object.values(F.stores).find(x=>normStore(x.name)===normStore(s));
+  if(hit) return hit.name;
+  return /점$|센터$|본점$|매장$/.test(s) ? s : ''; // 처음 보는 이름은 'OO점'처럼 지점명으로 보일 때만
+}
 async function fIngestSensor(rows, fname){
-  const storeName = fFileStore(rows) || fStoreName();
+  const storeName = fFileStore(rows) || fNameStore(fname) || fStoreName();
   if(!storeName) return `✗ ${fname}: 장소명이 없어서 어느 지점인지 몰라요. 지점을 먼저 골라주세요.`;
   const key = fAddStore(storeName);
   await fLoadStore(key);
@@ -3984,8 +3994,9 @@ async function fIngestSensor(rows, fname){
   return `✓ 온습도: ${storeName} · 센서 ${nSensors}개 · ${n.toLocaleString('ko-KR')}행 · ${fMd(ds[0])}~${fMd(ds[ds.length-1])}` + (dup.size ? ` · 공간마다 번호가 겹치는 센서 ${dup.size}종은 공간명을 붙여 구분` : '') + (cleaned ? ` (예전에 섞여 저장된 ${cleaned}건 정리)` : '');
 }
 async function fIngestControl(rows, fname){
-  const fileStore = fFileStore(rows);
-  const storeName = fileStore || fStoreName();
+  const fileStore = fFileStore(rows), nameStore = fileStore ? '' : fNameStore(fname);
+  const storeName = fileStore || nameStore || fStoreName();
+  const isNew = !F.stores[fKey(storeName)];
   if(!storeName) return `✗ ${fname}: 제어 이력 파일엔 장소명이 비어 있어요. 위에서 지점을 먼저 고른 뒤 올려주세요.`;
   const key = fAddStore(storeName);
   await fLoadStore(key);
@@ -4015,7 +4026,7 @@ async function fIngestControl(rows, fname){
   if(n) await focusCtlRef.update(flat);
   const ds = [...dates].sort();
   const span = ds.length>4 ? `${fMd(ds[0])}~${fMd(ds[ds.length-1])} 중 ${ds.length}일` : ds.map(fMd).join(', ');
-  return `✓ 제어 이력: ${storeName} · ${n}건${ds.length?' · '+span:''}` + (skipped ? ` · Device History가 있는 구간 ${skipped}건은 건너뜀` : '') + (removed ? ` · 예전 기록 ${removed}건 정리` : '') + (fileStore ? '' : ' (장소명이 비어 있어 선택한 지점에 저장)');
+  return `✓ 제어 이력: ${storeName} · ${n}건${ds.length?' · '+span:''}` + (skipped ? ` · Device History가 있는 구간 ${skipped}건은 건너뜀` : '') + (removed ? ` · 예전 기록 ${removed}건 정리` : '') + (fileStore ? '' : nameStore ? ` (장소명이 비어 있어 파일 이름으로 지점을 찾았어요${isNew?' · 새 지점으로 추가':''})` : ' (장소명이 비어 있고 파일 이름에서도 지점을 못 찾아 선택한 지점에 저장)');
 }
 
 // ---------- 기기 이력(Device History) ----------
@@ -5021,7 +5032,37 @@ function renderFocusProfile(meta){
       <button class="btn btn-sm" onclick="fAddPos()">+ 위치 추가</button>
       ${Object.entries(F.posCustom||{}).filter(([id,o])=>o&&o.label).map(([id,o])=>`<span class="badge badge-mute">${escHtml(o.label)} <span style="cursor:pointer;margin-left:4px" title="목록에서 삭제" data-id="${escAttr(id)}" onclick="fDelPos(this.dataset.id)">×</span></span>`).join(' ')}
     </div>
+    <details style="margin-top:12px;font-size:12px"><summary style="cursor:pointer;color:var(--text2)">🗑 올린 데이터 삭제 (잘못 올린 파일 정리)</summary>
+      <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">
+        <select id="fdel-kind"><option value="ctl">제어 이력</option><option value="sensor">온습도</option><option value="both">둘 다</option></select>
+        <input type="date" id="fdel-from" value="${F.from||''}"> ~ <input type="date" id="fdel-to" value="${F.to||''}">
+        <label style="display:flex;gap:4px;align-items:center"><input type="checkbox" id="fdel-all"> 전체 기간</label>
+        <button class="btn btn-sm" id="fdel-btn" style="color:var(--danger);border-color:var(--danger)" onclick="fDeleteData()">삭제</button>
+      </div>
+      <div class="f-auto" style="margin-top:4px">${escHtml(fStoreName())}에 저장된 데이터만 지워요. 현장·CS 기록, 지점 프로필 설정은 그대로예요. 지운 뒤에는 되돌릴 수 없어요.</div>
+    </details>
   </div>`;
+}
+async function fDeleteData(){
+  if(!F.store) return;
+  const kind = document.getElementById('fdel-kind').value, all = document.getElementById('fdel-all').checked;
+  const from = document.getElementById('fdel-from').value, to = document.getElementById('fdel-to').value;
+  if(!all && (!from || !to || from>to)){ alert('삭제할 기간을 확인해주세요.'); return; }
+  const kinds = kind==='both' ? ['sensor','ctl'] : [kind];
+  const label = { sensor:'온습도', ctl:'제어 이력' };
+  const counts = kinds.map(k=>{ const days = Object.keys((k==='sensor'?F.sensor:F.ctl)[F.store]||{}).filter(d=>all || (d>=from && d<=to)); return [k, days]; });
+  const total = counts.reduce((s,[,d])=>s+d.length,0);
+  if(!total){ alert('이 기간에 지울 데이터가 없어요.'); return; }
+  if(!confirm(`'${fStoreName()}'의 ${counts.filter(([,d])=>d.length).map(([k,d])=>`${label[k]} ${d.length}일치`).join(', ')}를 지울까요?\n${all?'전체 기간':from+' ~ '+to} · 되돌릴 수 없어요.`)) return;
+  try{
+    for(const [k,days] of counts){
+      if(!days.length) continue;
+      const ref = (k==='sensor'?focusSensorRef:focusCtlRef).child(F.store);
+      if(all) await ref.remove(); else { const u = {}; days.forEach(d=>u[d] = null); await ref.update(u); }
+      const local = (k==='sensor'?F.sensor:F.ctl)[F.store]; if(local) days.forEach(d=>{ delete local[d]; });
+    }
+    alert('삭제했어요.'); renderFocusTab();
+  }catch(e){ alert('삭제하지 못했어요: '+(e.message||e)); }
 }
 function fAddPos(){
   const inp = document.getElementById('fp-new'), label = inp.value.trim();
