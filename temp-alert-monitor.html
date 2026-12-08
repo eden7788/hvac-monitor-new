@@ -101,6 +101,9 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:#888}
 .f-flow{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-bottom:12px}
 .f-step{border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px 11px;background:var(--surface2);font-size:12px;line-height:1.5;color:var(--text2)}
 .f-step b{display:block;color:var(--text);font-size:13px}.f-step.on{background:var(--info-bg);border-color:#b9d4ef}
+.f-memo{border:1px solid var(--border);border-radius:8px;padding:12px 14px;margin:10px 0;background:var(--surface2)}
+.f-memo input[type=date],.f-memo select{width:auto}
+.f-memo textarea{width:100%;box-sizing:border-box}
 .f-form{border:1px solid var(--border);border-radius:var(--radius-sm);padding:12px;background:var(--surface2);margin-bottom:12px}
 .f-form-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
 .f-form label{display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--text2)}
@@ -327,7 +330,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:#888}
   <div class="card" id="focus-records-card" style="display:none">
     <div class="row" style="justify-content:space-between;margin-bottom:4px">
       <div class="setting-label" style="margin:0">🧾 현장·CS 기록과 데이터 근거</div>
-      <button class="btn btn-sm" onclick="fOpenForm()">+ 기록 추가</button>
+      <span class="row" style="gap:6px"><button class="btn btn-sm" onclick="fOpenMemo()">📋 점검 메모 붙여넣기</button><button class="btn btn-sm" onclick="fOpenForm()">+ 기록 추가</button></span>
     </div>
     <div class="setting-desc">현장 점검, CS(VoC), 조치를 지점별로 남겨요. 현장 점검에서 체크한 구조 요인과 센서 위치는 지점 프로필에 반영되고, 이후 CS를 남기면 그 시각의 온도·제어 이력·날씨·구조 요인을 자동으로 묶어 근거 카드와 답변 초안을 만들어요.</div>
     <div class="f-flow">
@@ -335,6 +338,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:#888}
       <div class="f-step"><b>② VoC 들어옴</b><span>CS 기록 → 날짜·시각·공간·분류(춥다/덥다 등)</span></div>
       <div class="f-step on"><b>③ 데이터로 답변</b><span>그 시각 실내온도·제어·날씨·구조 요인을 근거로</span></div>
     </div>
+    <div id="focus-memo" class="f-memo" style="display:none"></div>
     <form id="focus-form" class="f-form" style="display:none" onsubmit="fSaveRecord(event)">
       <div class="f-form-grid">
         <label>유형<select id="ff-type" onchange="fFormTypeChanged()"><option value="CS">CS·VoC</option><option value="현장 점검">현장 점검</option><option value="조치">조치</option></select></label>
@@ -3638,7 +3642,8 @@ function fOpRaw(){
   return [s!=null ? s : of*60, e!=null ? e : (of===ot ? of*60 : ((ot+1)*60) % 1440)];
 }
 // 분석은 1시간 칸 단위라, 영업시간이 30분 이상 걸친 칸을 넣는다 (06:30 시작 → 6시 칸 포함, 21:30 마감 → 21시 칸 포함)
-// 시작=끝 또는 24시간 체크 → 하루 전부, 끝<시작 → 자정 넘김(같은 날짜의 새벽으로 계산)
+// 시작=끝 또는 24시간 체크 → 하루 전부. 끝<시작(자정 넘김)이면 넘어간 새벽은 다음 날짜의 0시 칸부터로 계산
+// 요일별 영업시간: profile.opDays = { 0(일)~6(토): {s:'HH:MM', e:'HH:MM'} } — 있으면 그날 요일 시간을 씀
 // 직접 입력: "09:30", "9:30", "0930", "930", "9", "24:00"(=자정) 모두 받음. 잘못된 값이면 원래 값으로 되돌림
 function fParseHm(v){
   const s = String(v||'').trim().replace(/[시분.\s]/g, m=>m==='시'||m==='.'?':':'').replace(/:$/,'');
@@ -3651,23 +3656,63 @@ function fParseHm(v){
   if(h>23 || m>59) return null;
   return pad2(h)+':'+pad2(m);
 }
+function fToggleOpDays(on){
+  if(!on){ // 끌 때는 가장 많은 요일의 시간을 기본 영업시간으로 남김
+    const cnt = {}; for(let w=0; w<7; w++){ const k = fOpDay(w).join('|'); cnt[k] = (cnt[k]||0)+1; }
+    const [s,e] = Object.entries(cnt).sort((a,b)=>b[1]-a[1])[0][0].split('|').map(Number);
+    fSaveProfile('opStart', fMinToHm(s)); fSaveProfile('opEnd', fMinToHm(e)); fSaveProfile('opDays', null); return; }
+  const [s,e] = fOpRaw(), o = {}; for(let w=0; w<7; w++) o[w] = { s:fMinToHm(s), e:fMinToHm(e) };
+  fSaveProfile('opDays', o);
+}
+function fSetOpDayTime(wd, k, el){
+  const v = fParseHm(el.value);
+  if(!v){ el.style.borderColor = 'var(--danger)'; setTimeout(()=>{ el.value = fMinToHm(fOpDay(wd)[k==='s'?0:1]); el.style.borderColor = ''; }, 1200); return; }
+  const o = {}; for(let w=0; w<7; w++){ const [s,e] = fOpDay(w); o[w] = { s:fMinToHm(s), e:fMinToHm(e) }; }
+  o[wd][k] = v; el.value = v; fSaveProfile('opDays', o);
+}
 function fSetOpTime(field, el){
   const v = fParseHm(el.value);
   if(!v){ el.style.borderColor = 'var(--danger)'; el.title = '09:30처럼 24시간제로 입력해주세요'; setTimeout(()=>{ el.value = fMinToHm(fOpRaw()[field==='opStart'?0:1]); el.style.borderColor = ''; }, 1200); return; }
   el.value = v; fSaveProfile(field, v);
 }
+function fSlots(a, b){ const out = []; for(let h=0; h<24; h++){ const ov = Math.max(0, Math.min(b, h*60+60)-Math.max(a, h*60)); if(ov>=30) out.push(h); } return out; }
+function fOpDay(wd){ // 요일별 [시작분, 끝분]
+  const p = fProfile(), d = (p.opDays||{})[wd];
+  if(d){ const s = fHmToMin(d.s), e = fHmToMin(d.e); if(s!=null && e!=null) return [s, e]; }
+  return fOpRaw();
+}
+function fHasOpDays(){ const d = fProfile().opDays; return !!(d && Object.keys(d).length); }
 function fOp(){
-  const o = fOpRaw(), p = fProfile();
-  let hours, label;
-  if(p.op24 || o[0]===o[1]){ hours = Array.from({length:24},(_,h)=>h); label = '24시간'; }
-  else {
-    const spans = o[1] > o[0] ? [[o[0], o[1]]] : [[o[0], 1440], [0, o[1]]];
-    hours = [];
-    for(let h=0; h<24; h++){ const ov = spans.reduce((s,[a,b])=>s+Math.max(0, Math.min(b, h*60+60)-Math.max(a, h*60)), 0); if(ov>=30) hours.push(h); }
-    if(o[1] < o[0]) hours.sort((a,b)=>((a*60<o[0]?a+24:a)-(b*60<o[0]?b+24:b)));
-    label = o[1] > o[0] ? `${fMinToHm(o[0])}~${fMinToHm(o[1])}` : `${fMinToHm(o[0])}~익일 ${fMinToHm(o[1])}`;
-  }
-  const r = [o[0], o[1]]; r.hours = hours; r.label = label; r.is24 = hours.length===24; return r;
+  const p = fProfile(), o = fOpRaw(), base = fOpRaw();
+  const all24 = Array.from({length:24},(_,h)=>h);
+  if(p.op24 || (!fHasOpDays() && o[0]===o[1])){ const r = [o[0], o[1]]; r.hours = all24; r.hoursOf = ()=>all24; r.label = '24시간'; r.is24 = true; return r; }
+  const memo = {};
+  const hoursOf = d=>{
+    if(!d) return null;
+    if(memo[d]) return memo[d];
+    const wd = new Date(d+'T00:00').getDay(), [s, e] = fOpDay(wd), [ps, pe] = fOpDay((wd+6)%7);
+    let hs;
+    if(s===e) hs = all24.slice();
+    else {
+      const today = e > s ? fSlots(s, e) : fSlots(s, 1440);
+      const early = pe < ps ? fSlots(0, pe) : []; // 전날 영업이 자정을 넘겼으면 그 새벽
+      hs = [...new Set([...early, ...today])].sort((a,b)=>a-b);
+    }
+    return memo[d] = hs;
+  };
+  // 전체(요일 합집합): 라벨·시간대 표에 씀
+  const minS = Math.min(...[0,1,2,3,4,5,6].map(w=>fOpDay(w)[0]));
+  const uni = new Set(); [0,1,2,3,4,5,6].forEach(w=>{ const [s,e] = fOpDay(w); (s===e ? all24 : e>s ? fSlots(s,e) : [...fSlots(s,1440), ...fSlots(0,e)]).forEach(h=>uni.add(h)); });
+  const hours = [...uni].sort((a,b)=>((a*60<minS?a+24:a)-(b*60<minS?b+24:b)));
+  const one = (s,e)=> s===e ? '24시간' : e > s ? `${fMinToHm(s)}~${fMinToHm(e)}` : `${fMinToHm(s)}~익일 ${fMinToHm(e)}`;
+  let label;
+  if(fHasOpDays()){
+    const order = [1,2,3,4,5,6,0], groups = [];
+    order.forEach(w=>{ const l = one(...fOpDay(w)), g = groups.find(x=>x.l===l); if(g) g.w.push(w); else groups.push({ l, w:[w] }); });
+    const wn = ws=>{ const idx = ws.map(w=>order.indexOf(w)); const run = idx.every((v,i)=>!i || v===idx[i-1]+1); return run && ws.length>2 ? `${F_WD[ws[0]]}~${F_WD[ws[ws.length-1]]}` : ws.map(w=>F_WD[w]).join('·'); };
+    label = groups.length===1 ? groups[0].l : groups.map(g=>`${wn(g.w)} ${g.l}`).join(' / ');
+  } else label = one(base[0], base[1]);
+  const r = [base[0], base[1]]; r.hours = hours; r.hoursOf = d=>hoursOf(d) || hours; r.label = label; r.is24 = hours.length===24 && !fHasOpDays() ; return r;
 }
 function fSensorDays(){ return F.sensor[F.store] || {}; }
 function fCtlDays(){ return F.ctl[F.store] || {}; }
@@ -4185,7 +4230,7 @@ function fAnalyze(){
   const opMean = {}, fullMean = {};
   spaces.forEach(sp=>{
     const v = [], w = [];
-    allDates.forEach(d=>{ for(const h of op.hours){ const x = fSpaceVal(meta, sp, d, h); if(x!=null){ w.push(x); if(dates.includes(d)) v.push(x); } } });
+    allDates.forEach(d=>{ for(const h of op.hoursOf(d)){ const x = fSpaceVal(meta, sp, d, h); if(x!=null){ w.push(x); if(dates.includes(d)) v.push(x); } } });
     opMean[sp] = fAvg(v); fullMean[sp] = fAvg(w);
   });
   const slot = {};
@@ -4199,7 +4244,7 @@ function fAnalyze(){
   const daily = {};
   allDates.forEach(d=>{ daily[d] = {}; spaces.forEach(sp=>{
     const v = [], hv = [];
-    for(const h of op.hours){ const x = fSpaceVal(meta, sp, d, h); if(x!=null) v.push(x); const y = fSpaceVal(meta, sp, d, h, 'h'); if(y!=null) hv.push(y); }
+    for(const h of op.hoursOf(d)){ const x = fSpaceVal(meta, sp, d, h); if(x!=null) v.push(x); const y = fSpaceVal(meta, sp, d, h, 'h'); if(y!=null) hv.push(y); }
     daily[d][sp] = { avg:fAvg(v), hum:fAvg(hv), hrs:v.length };
   }); });
   const intervals = fIntervals();
@@ -4246,7 +4291,7 @@ function fInsights(A){
   fSensorOrder(A.meta).forEach(m=>{
     if(m.excluded) return;
     const v = [], s = [];
-    A.dates.forEach(d=>{ const day = fSensorDays()[d]||{}; for(const h of A.op.hours){ const x = day[m.k] ? day[m.k].t[h] : null, y = fSpaceVal(A.meta, m.sp, d, h); if(x!=null && y!=null){ v.push(x); s.push(y); } } });
+    A.dates.forEach(d=>{ const day = fSensorDays()[d]||{}; for(const h of A.op.hoursOf(d)){ const x = day[m.k] ? day[m.k].t[h] : null, y = fSpaceVal(A.meta, m.sp, d, h); if(x!=null && y!=null){ v.push(x); s.push(y); } } });
     if(v.length<6) return;
     const diff = fAvg(v)-fAvg(s);
     if(Math.abs(diff)<1.5) return;
@@ -4273,7 +4318,7 @@ function fInsights(A){
   if(failDays.length) out.push({ lv:'warn', tag:'제어 실패', html:`${failDays.map(([d,c])=>`${fMd(d)} ${c}건`).join(', ')} — 연결 끊김으로 실행 안 된 제어 명령이 있어요.` });
   // 특이일: 공간별 하루 평균이 기간 평균보다 0.8°C 이상 차이 / 건조
   const fl = [];
-  A.allDates.forEach(d=>sps.forEach(s=>{ const x = A.daily[d][s]; if(!x || x.avg==null || x.hrs < A.op.hours.length*0.8 || A.fullMean[s]==null) return; const df = x.avg-A.fullMean[s]; if(Math.abs(df)>=0.8) fl.push(`${fMd(d)} ${escHtml(s)} ${fSigned(df)}°C`); }));
+  A.allDates.forEach(d=>sps.forEach(s=>{ const x = A.daily[d][s]; if(!x || x.avg==null || x.hrs < A.op.hoursOf(d).length*0.8 || A.fullMean[s]==null) return; const df = x.avg-A.fullMean[s]; if(Math.abs(df)>=0.8) fl.push(`${fMd(d)} ${escHtml(s)} ${fSigned(df)}°C`); }));
   const dry = [];
   A.allDates.forEach(d=>{ const hs = sps.map(s=>A.daily[d][s] && A.daily[d][s].hum).filter(x=>x!=null); if(hs.length && Math.min(...hs)<30) dry.push(`${fMd(d)} ${Math.round(Math.min(...hs))}%`); });
   if(fl.length || dry.length) out.push({ lv:'info', tag:'특이일', html:[fl.length?`평균과 차이 큰 날: ${fl.slice(0,6).join(' · ')}${fl.length>6?` 외 ${fl.length-6}건`:''}`:'', dry.length?`건조(습도 30% 미만): ${dry.join(' · ')}`:''].filter(Boolean).join('<br>') });
@@ -4326,18 +4371,18 @@ function fPatternGroups(A, scope){
   days.forEach(d=>{
     const c = fWxClass(d), w = fWxDay(d);
     if(!c || !w) return;
-    const ot = fAvg(op.hours.map(h=>w.t[h]));
+    const ot = fAvg(op.hoursOf(d).map(h=>w.t[h]));
     if(ot==null) return;
     const band = Math.floor(ot/5)*5;
     const key = c.k+'|'+band;
     const g = groups[key] = groups[key] || { wx:c, band, days:[], out:[], sp:{}, set:{}, who:{}, ctlDays:0 };
     g.days.push(d); g.out.push(ot);
-    A.spaces.forEach(sp=>{ if(fSpaceAllExcluded(A.meta, sp)) return; op.hours.forEach(h=>{ const v = fSpaceVal(A.meta, sp, d, h); if(v!=null) (g.sp[sp] = g.sp[sp] || []).push(v); }); });
+    A.spaces.forEach(sp=>{ if(fSpaceAllExcluded(A.meta, sp)) return; op.hoursOf(d).forEach(h=>{ const v = fSpaceVal(A.meta, sp, d, h); if(v!=null) (g.sp[sp] = g.sp[sp] || []).push(v); }); });
     const dayIv = ivs.filter(iv=>iv.date===d);
     if(Object.keys(fCtlDays()[d]||{}).length) g.ctlDays++;
     dayIv.forEach(iv=>{
       // 영업시간과 겹친 분만 센다
-      let mins = 0; op.hours.forEach(h=>{ const a = Math.max(iv.s, h*60), b = Math.min(iv.e, h*60+60); if(b>a) mins += b-a; });
+      let mins = 0; op.hoursOf(iv.date).forEach(h=>{ const a = Math.max(iv.s, h*60), b = Math.min(iv.e, h*60+60); if(b>a) mins += b-a; });
       if(!mins) return;
       const set = iv.temp==null ? (/AI/i.test(iv.mode) ? '자동 AI' : iv.mode) : `${iv.ai?'AI ':''}${iv.mode} ${iv.temp}°C${iv.fan && iv.fan!=='-' ? ' '+iv.fan : ''}`;
       g.set[set] = (g.set[set]||0) + mins;
@@ -4509,7 +4554,7 @@ function fComputeBrand(){
       const A = fAnalyze(), sps = A.spaces.filter(sp=>A.opMean[sp]!=null && !fSpaceAllExcluded(A.meta, sp));
       r.avg = fAvg(sps.map(sp=>A.opMean[sp]));
       if(sps.length>=2){ const v = sps.map(sp=>A.opMean[sp]); r.gap = Math.max(...v)-Math.min(...v); r.gapLo = sps[v.indexOf(Math.min(...v))]; r.gapHi = sps[v.indexOf(Math.max(...v))]; }
-      r.out = fAvg(A.dates.flatMap(d=>{ const w = fWxDay(d); return w ? A.op.hours.map(h=>w.t[h]) : []; }));
+      r.out = fAvg(A.dates.flatMap(d=>{ const w = fWxDay(d); return w ? A.op.hoursOf(d).map(h=>w.t[h]) : []; }));
       if(storeLocation(s.name)) fPatternGroups(A, 'range').forEach(g=>{
         const key = g.wx.k+'|'+g.band, P = pat[key] = pat[key] || { wx:g.wx, band:g.band, days:0, stores:{}, set:{}, temps:[] };
         P.days += g.days.length; P.stores[k] = fAvg(Object.values(g.sp).flat());
@@ -4519,7 +4564,7 @@ function fComputeBrand(){
     }
     const op = fOp(); const set = {}, who = {};
     fIntervals(from, to).forEach(iv=>{
-      let mins = 0; op.hours.forEach(h=>{ const a = Math.max(iv.s, h*60), b = Math.min(iv.e, h*60+60); if(b>a) mins += b-a; });
+      let mins = 0; op.hoursOf(iv.date).forEach(h=>{ const a = Math.max(iv.s, h*60), b = Math.min(iv.e, h*60+60); if(b>a) mins += b-a; });
       if(!mins) return;
       const lab = iv.temp==null ? iv.mode : `${iv.ai?'AI ':''}${iv.mode} ${iv.temp}°C`;
       set[lab] = (set[lab]||0)+mins; const w = fWho(iv.by, s.name); who[w] = (who[w]||0)+mins;
@@ -4750,7 +4795,7 @@ function renderFocusSummary(A){
   const ctlDays = Object.keys(fCtlDays()).filter(d=>d>=F.from && d<=F.to).sort();
   const wxDays = A.allDates.filter(d=>fWxDay(d)).length;
   const loc = storeLocation(fStoreName());
-  const opOut = fAvg(A.dates.flatMap(d=>{ const w = fWxDay(d); if(!w) return []; const a = []; for(const h of A.op.hours) a.push(w.t[h]); return a; }));
+  const opOut = fAvg(A.dates.flatMap(d=>{ const w = fWxDay(d); if(!w) return []; const a = []; for(const h of A.op.hoursOf(d)) a.push(w.t[h]); return a; }));
   const ins = fInsights(A);
   F.lastIns = ins;
   const meta = Object.values(A.meta);
@@ -4786,8 +4831,8 @@ function renderFocusWeeksCard(A){
   const nm = normStore(fStoreName());
   const rows = weeks.map(w=>{
     const ds = datesBetween(w, addDays(w,6)).filter(d=>fSensorDays()[d]);
-    const cells = sps.map(sp=>{ const v = []; ds.forEach(d=>{ for(const h of op.hours){ const x = fSpaceVal(meta, sp, d, h); if(x!=null) v.push(x); } }); return fAvg(v); });
-    const wx = fAvg(ds.flatMap(d=>{ const o = fWxDay(d); if(!o) return []; const a = []; for(const h of op.hours) a.push(o.t[h]); return a; }));
+    const cells = sps.map(sp=>{ const v = []; ds.forEach(d=>{ for(const h of op.hoursOf(d)){ const x = fSpaceVal(meta, sp, d, h); if(x!=null) v.push(x); } }); return fAvg(v); });
+    const wx = fAvg(ds.flatMap(d=>{ const o = fWxDay(d); if(!o) return []; const a = []; for(const h of op.hoursOf(d)) a.push(o.t[h]); return a; }));
     const sun = ds.filter(d=>{ const c = fWxClass(d); return c && c.k==='sun'; }).length;
     let bot = 0; Object.values(state.history).forEach(h=>{ if(h.date>=w && h.date<=addDays(w,6)) (h.stores||[]).forEach(s=>{ if(normStore(s.name)===nm) bot += s.count||0; }); });
     const cs = fRecordsList().filter(r=>r.type==='CS' && r.date>=w && r.date<=addDays(w,6)).length;
@@ -4828,7 +4873,7 @@ function fDrawChart(A){
     const y = v=>P.t + (yMax-v)/(yMax-yMin)*(H-P.t-P.b);
     let g = '';
     days.forEach((d,i)=>{
-      if(!A.op.is24) A.op.hours.forEach(h=>{ const a = new Date(d+'T'+pad2(h)+':00').getTime(); g += `<rect x="${x(a)}" y="${P.t}" width="${Math.max(0,x(a+3600000)-x(a))+0.5}" height="${H-P.t-P.b}" fill="#f0efe9"/>`; });
+      if(!A.op.is24) A.op.hoursOf(d).forEach(h=>{ const a = new Date(d+'T'+pad2(h)+':00').getTime(); g += `<rect x="${x(a)}" y="${P.t}" width="${Math.max(0,x(a+3600000)-x(a))+0.5}" height="${H-P.t-P.b}" fill="#f0efe9"/>`; });
       const mid = new Date(d+'T00:00').getTime();
       g += `<line x1="${x(mid)}" x2="${x(mid)}" y1="${P.t}" y2="${H-P.b}" stroke="#e0ded8"/>`;
       const every = Math.ceil(days.length/(small?4:10));
@@ -4877,7 +4922,7 @@ function renderFocusDaily(A){
     const cells = sps.map(sp=>{ const x = A.daily[d][sp]; if(!x || x.avg==null) return '<td>-</td>';
       const df = A.fullMean[sp]!=null ? x.avg-A.fullMean[sp] : 0;
       const bg = df>=0.8 ? 'var(--warn-bg)' : df<=-0.8 ? 'var(--info-bg)' : '';
-      return `<td class="c" style="background:${bg}"><b>${f1(x.avg)}°</b><small>${x.hum!=null?Math.round(x.hum)+'%':''}${Math.abs(df)>=0.8?' · '+fSigned(df):''}${x.hrs<A.op.hours.length?` · ${x.hrs}시간`:''}</small></td>`; }).join('');
+      return `<td class="c" style="background:${bg}"><b>${f1(x.avg)}°</b><small>${x.hum!=null?Math.round(x.hum)+'%':''}${Math.abs(df)>=0.8?' · '+fSigned(df):''}${x.hrs<A.op.hoursOf(d).length?` · ${x.hrs}시간`:''}</small></td>`; }).join('');
     const rc = recs.filter(r=>r.date===d);
     return `<tr><td class="l"><b>${mmdd(d)}</b> (${fWd(d)})</td><td>${c?c.label:'<span class="f-auto">-</span>'}</td><td>${tv.length?`${f1(Math.min(...tv))} / ${f1(Math.max(...tv))}°`:'<span class="f-auto">-</span>'}</td>${cells}<td>${bot.byDate[d]?`<span class="badge badge-danger">${bot.byDate[d]}건</span>`:'<span class="f-auto">-</span>'}</td><td class="l">${rc.map(r=>`<span class="badge ${r.type==='CS'?'badge-danger':r.type==='현장 점검'?'badge-info':'badge-ok'}" title="${escAttr(r.text||'')}">${escHtml(r.type)}${r.cat?' · '+escHtml(r.cat):''}</span>`).join(' ')}</td></tr>`;
   }).join('');
@@ -5004,10 +5049,12 @@ function renderFocusProfile(meta){
     <div class="setting-desc">한 번 정해두면 매주 분석과 CS 근거 카드에 계속 쓰여요. 바꾸면 바로 저장돼요.</div>
     <div class="row" style="margin-bottom:10px;font-size:13px">영업시간
       <label style="display:flex;gap:5px;align-items:center;cursor:pointer"><input type="checkbox" ${p.op24?'checked':''} onchange="fSaveProfile('op24', this.checked)"> 24시간 영업</label>
-      ${p.op24 ? '' : `<input type="text" inputmode="numeric" placeholder="09:30" maxlength="5" value="${fMinToHm(fOpRaw()[0])}" style="width:76px;min-width:76px;text-align:center;padding:4px 6px" onchange="fSetOpTime('opStart', this)"> ~ <input type="text" inputmode="numeric" placeholder="19:30" maxlength="5" value="${fMinToHm(fOpRaw()[1])}" style="width:76px;min-width:76px;text-align:center;padding:4px 6px" onchange="fSetOpTime('opEnd', this)"> <span class="f-auto">24시간제 · 마감 시각</span>`}
+      ${p.op24 ? '' : fHasOpDays() ? `<span class="f-auto">요일별 (아래)</span>` : `<input type="text" inputmode="numeric" placeholder="09:30" maxlength="5" value="${fMinToHm(fOpRaw()[0])}" style="width:76px;min-width:76px;text-align:center;padding:4px 6px" onchange="fSetOpTime('opStart', this)"> ~ <input type="text" inputmode="numeric" placeholder="19:30" maxlength="5" value="${fMinToHm(fOpRaw()[1])}" style="width:76px;min-width:76px;text-align:center;padding:4px 6px" onchange="fSetOpTime('opEnd', this)"> <span class="f-auto">24시간제 · 마감 시각</span>`}
+      ${p.op24 ? '' : `<label style="display:flex;gap:5px;align-items:center;cursor:pointer"><input type="checkbox" ${fHasOpDays()?'checked':''} onchange="fToggleOpDays(this.checked)"> 요일별로 다르게</label>`}
       <a class="btn btn-sm" style="text-decoration:none" target="_blank" rel="noopener" href="https://map.naver.com/p/search/${encodeURIComponent(fStoreName())}">네이버 지도에서 확인</a>
       ${(()=>{ const e = fEstimateOp(); return e ? `<span class="f-auto">제어 이력 추정 <b>${fMinToHm(e.from)}~${fMinToHm(e.to)}</b> (가동한 ${e.n}일 기준, 첫 가동·마지막 종료 중앙값)</span>${(!p.op24 && fOpRaw()[0]===e.from && fOpRaw()[1]===e.to) ? '' : `<button class="btn btn-sm" onclick="fApplyEstOp()">추정값 적용</button>`}` : ''; })()}
-      <span class="f-auto">계산 기준: <b>${escHtml(op.label)}</b>${op.is24?'':` (분석 칸 ${op.hours[0]}~${op.hours[op.hours.length-1]}시, 30분 이상 걸친 시간 포함)`}${!p.op24 && op.is24 ? ' (시작과 끝이 같아서 24시간으로 봤어요)' : ''}${op[1]<op[0] && !op.is24 ? ' · 자정 넘는 시간은 같은 날짜의 새벽으로 계산해요' : ''}</span></div>
+      <span class="f-auto">계산 기준: <b>${escHtml(op.label)}</b>${op.is24?'':fHasOpDays()?' (그날 요일 시간으로 계산, 30분 이상 걸친 시간 칸 포함)':` (분석 칸 ${op.hours[0]}~${op.hours[op.hours.length-1]}시, 30분 이상 걸친 시간 포함)`}${!p.op24 && op.is24 ? ' (시작과 끝이 같아서 24시간으로 봤어요)' : ''}${op.label.includes('익일') ? ' · 자정 넘긴 시간은 다음 날짜 새벽 칸으로 계산해요' : ''}</span></div>
+    ${!p.op24 && fHasOpDays() ? `<div class="row" style="gap:6px 14px;margin:-4px 0 10px;font-size:12px;flex-wrap:wrap">${[1,2,3,4,5,6,0].map(w=>{ const [s,e] = fOpDay(w); return `<span style="display:flex;gap:4px;align-items:center"><b style="width:14px">${F_WD[w]}</b><input type="text" inputmode="numeric" placeholder="07:00" maxlength="5" value="${fMinToHm(s)}" style="width:76px;min-width:76px;text-align:center;padding:4px 6px" onchange="fSetOpDayTime(${w},'s',this)"> ~ <input type="text" inputmode="numeric" placeholder="22:00" maxlength="5" value="${fMinToHm(e)}" style="width:76px;min-width:76px;text-align:center;padding:4px 6px" onchange="fSetOpDayTime(${w},'e',this)"></span>`; }).join('')}</div>` : ''}
     <div style="font-size:12px;font-weight:600;margin-bottom:4px">구조 요인 <span class="f-auto">(현장 점검 기록에서 체크해도 여기 반영돼요)</span></div>
     ${(()=>{ const sps = fSpaces(meta); const on = fStructList().filter(([k])=>struct[k]); if(!on.length) return '';
       return `<div style="border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-bottom:8px;background:var(--surface2)"><div class="f-auto" style="margin-bottom:4px">체크한 요인의 적용 공간 — 고르지 않으면 지점 전체예요. CS 근거에는 그 공간 요인만 붙어요.</div>${on.map(([k,label])=>{ const cur = fStructSpaces(k);
@@ -5159,6 +5206,170 @@ function fSetActionStatus(id, i, st){
   const r = (F.records[F.store]||{})[id]; if(!r || !r.actions || !r.actions[i]) return;
   focusRecRef.child(F.store).child(id).child('actions').child(String(i)).update({ status:st, at:new Date().toISOString(), by:getUserName(false)||'' }).catch(()=>{});
 }
+// ---------- 점검 메모 붙여넣기 → 자동 분리 ----------
+// 점검자가 보낸 메모를 통째로 붙여 넣으면 규칙으로 읽어서: 영업시간(요일별) · 구조 요인(+공간) · 현장 점검 기록(원문, 기기 이상은 후속 조치)
+// · 조치 기록(완료)으로 나눠 미리 보여주고, 고른 것만 저장. 메일·전화번호·계정 ID 줄은 뺌.
+const F_MEMO_NEG = /(없음|없다|없었|없어|없고|미사용|사용\s*안|아님|양호|이상\s*없|정상|:\s*(무|부|x|X|N|아니오)\s*$|\s(무|부)\s*$)/;
+function fMemoSanitize(text){
+  let removed = 0;
+  const lines = String(text||'').replace(/\r/g,'').split('\n').filter(l=>{
+    if(/(^|\s)(ID|아이디|계정|연락처|전화|휴대폰)\s*[:：]/i.test(l.replace(/^[\s*\-•·]+/,''))){ removed++; return false; }
+    return true;
+  }).map(l=>{
+    const before = l;
+    l = l.replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, '(메일 삭제)').replace(/\b0\d{1,2}[-.\s]?\d{3,4}[-.\s]?\d{4}\b/g, '(번호 삭제)');
+    if(l!==before) removed++;
+    return l;
+  });
+  return { text: lines.join('\n').replace(/\n{3,}/g, '\n\n').trim(), removed };
+}
+function fMemoDays(s){
+  s = s.replace(/\s/g,'');
+  if(/매일|전체|모든요일/.test(s)) return [0,1,2,3,4,5,6];
+  const out = new Set(), idx = c=>F_WD.indexOf(c);
+  if(/평일/.test(s)) [1,2,3,4,5].forEach(d=>out.add(d));
+  if(/주말/.test(s)) [0,6].forEach(d=>out.add(d));
+  s.replace(/([일월화수목금토])[~\-–]([일월화수목금토])/g, (m,a,b)=>{ const order = [1,2,3,4,5,6,0]; let i = order.indexOf(idx(a)); const j = order.indexOf(idx(b)); for(let k=0;k<7 && i>=0;k++){ out.add(order[i]); if(i===j) break; i = (i+1)%7; } return ''; })
+   .replace(/[일월화수목금토]/g, c=>{ out.add(idx(c)); return ''; });
+  return [...out];
+}
+function fMemoParse(raw){
+  const { text, removed } = fMemoSanitize(raw);
+  const lines = text.split('\n');
+  const meta = fSensorMeta(), spaces = fSpaces(meta);
+  const floorsIn = l=>[...new Set([...l.matchAll(/(?:^|[^0-9A-Za-z])(B?\d)\s*(층|F)(?![A-Za-z])/gi)].map(m=>m[1].toUpperCase()))];
+  const spOfFloors = fl=>spaces.filter(sp=>fl.some(f=>/^B/i.test(f) ? new RegExp('(B|지하\\s*)'+f.slice(1)+'\\s*(층|F)?','i').test(sp) : new RegExp('(?<![0-9B]|지하\\s?)'+f+'\\s*(층|F)','i').test(sp)));
+  const R = { text, removed, opDays:null, op:null, struct:{}, follow:[], acts:[], past:[] };
+  let sec = '', pastSec = null, parent = '', stack = [];
+  const clean = l=>l.replace(/^[\s*\-•·▶►○●◦‣⁃]+/,'').replace(/`/g,'').trim();
+  lines.forEach((l0, i)=>{
+    const l = clean(l0), indent = (l0.match(/^\s*/)||[''])[0].replace(/\t/g,'    ').length;
+    if(!l) return;
+    const head = l.match(/^\[(.+)\]$/);
+    if(head){
+      sec = head[1]; parent = ''; stack = [];
+      const ym = [...sec.matchAll(/(20\d\d)\s*[.\-/년]\s*(\d{1,2})/g)];
+      pastSec = ym.length ? { label:sec, date: (()=>{ const [,y,m] = ym[ym.length-1]; const d = new Date(+y, +m, 0); return localDateStr(d.getTime()); })(), lines:[] } : null;
+      if(pastSec) R.past.push(pastSec);
+      return;
+    }
+    while(stack.length && stack[stack.length-1].ind >= indent) stack.pop();
+    const anc = stack.map(x=>x.t); stack.push({ ind:indent, t:l });
+    parent = anc.length ? anc[anc.length-1] : '';
+    const ctx = anc.join(' / ');
+    // 영업시간
+    const tr = l.match(/(\d{1,2}\s*:\s*\d{2})\s*[~\-–]\s*(?:익일\s*)?(\d{1,2}\s*:\s*\d{2})/);
+    if(tr && !/도착|출근|퇴근|점심|휴게/.test(l)){
+      const s = fParseHm(tr[1].replace(/\s/g,'')), e = fParseHm(tr[2].replace(/\s/g,''));
+      const dayPart = l.slice(0, l.indexOf(tr[0])).replace(/영업\s*시간|운영\s*시간|운영|영업/g,'');
+      const days = fMemoDays(dayPart);
+      if(s && e){ if(days.length){ R.opDays = R.opDays || {}; days.forEach(d=>R.opDays[d] = { s, e }); } else if(/영업|운영/.test(l) || /영업|운영/.test(sec)) R.op = { s, e }; }
+    }
+    const neg = F_MEMO_NEG.test(l);
+    const fl = floorsIn(l).length ? floorsIn(l) : floorsIn(parent);
+    const hit = (k, why)=>{ const o = R.struct[k] = R.struct[k] || { why:[], sp:new Set() }; o.why.push(l); spOfFloors(fl).forEach(s=>o.sp.add(s)); };
+    if(/에어\s*커튼/.test(l)){ if(/(:\s*(부|무|X|N|아니오)\s*$|미사용|사용\s*안|없)/i.test(l)) hit('noAirCurtain'); }
+    else if(/이격/.test(l)){ if(/(:\s*(유|있음|O|Y)\s*$|있음|벌어|틈)/i.test(l) && !neg) hit('doorGap'); }
+    { const kv = l.match(/^([^:：]{1,30})[:：]\s*(.*)$/), re = /(틈새\s*바람|외풍|웃풍)/;
+      if(kv && re.test(kv[1])){ if(/(있|유$|심|많|들어|느껴)/.test(kv[2]) && !F_MEMO_NEG.test(kv[2])) hit('windowDraft'); } // "틈새 바람: 있음" 처럼 값으로 판단
+      else if(re.test(l) && !neg) hit('windowDraft'); }
+    if(/(유동량|이동량|출입.{0,6}(많|잦)|문.{0,6}자주\s*열)/.test(l) && !/이상\s*없/.test(l)) hit('openDoor');
+    if(/카운터.{0,10}(출입|입구|문).{0,6}(가깝|가까|근처|앞)/.test(l)) hit('counterNearDoor');
+    if(/(외기|바람).{0,8}(강하|세게|많이)\s*(들어|유입)/.test(l)) hit('strongWind');
+    { const inCh = /층고/.test(l) || /층고/.test(ctx), ch = l.match(/(\d+(?:\.\d+)?)\s*m\b/i); if(inCh && ch && +ch[1]>=3.3) hit('highCeiling'); }
+    if(/(햇빛|일사|직사광|해가\s*(들|많))/.test(l) && !neg) hit('sunExposure');
+    if(/(열\s*나는|발열|오븐|제빙기|식기\s*세척|그릴|커피\s*머신.{0,4}열)/.test(l) && !neg) hit('heatSource');
+    // 조치 섹션 / 기기 이상
+    const isTemplate = /여부\s*$|\(고장\s*시\)|확인\s*$/.test(l);
+    const actSec = /조치/.test(sec);
+    if(pastSec){ pastSec.lines.push(indent>1 && parent && parent!==l ? `${parent} - ${l}` : l); return; }
+    if(actSec){
+      if(indent>1 && parent && parent!==l){ const last = R.acts[R.acts.length-1]; if(last && last.startsWith(parent)) R.acts[R.acts.length-1] = last+' - '+l; else R.acts.push(parent+' - '+l); }
+      else R.acts.push(l);
+      return;
+    }
+    if(!isTemplate && /(흔들|날개.{0,4}(이상|파손|고장)|고장|누수|소음|파손|작동\s*안|수리)/.test(l) && !/(이상\s*없|없음|양호|조치\s*완료|교체\s*완료)/.test(l)) R.follow.push(l);
+    else if(/(조치\s*완료|설정\s*완료|교체\s*완료|ON\s*설정|OFF\s*설정)/i.test(l)) R.acts.push(parent && parent!==l ? `${parent} - ${l}` : l);
+  });
+  // 결로 같은 관찰은 후속 확인으로
+  lines.forEach(l0=>{ const l = clean(l0); if(/결로/.test(l) && !/없/.test(l) && !R.follow.includes(l)) R.follow.push(l); });
+  Object.values(R.struct).forEach(o=>{ o.sp = [...o.sp]; });
+  return R;
+}
+function fOpenMemo(){
+  const el = document.getElementById('focus-memo'); if(!el) return;
+  F.memo = { step:'input', date:localDateStr(Date.now()) };
+  fRenderMemo(); el.scrollIntoView({ behavior:'smooth', block:'center' });
+}
+function fCloseMemo(){ F.memo = null; const el = document.getElementById('focus-memo'); if(el){ el.style.display = 'none'; el.innerHTML = ''; } }
+function fMemoRead(){
+  const raw = document.getElementById('fm-raw').value;
+  if(!raw.trim()){ alert('메모를 붙여 넣어주세요.'); return; }
+  const R = fMemoParse(raw);
+  F.memo = { step:'preview', date:document.getElementById('fm-date').value || localDateStr(Date.now()), raw, R,
+    useOp: !!(R.opDays || R.op), useStruct: Object.fromEntries(Object.keys(R.struct).map(k=>[k, !fProfile().struct?.[k]])),
+    sp: Object.fromEntries(Object.entries(R.struct).map(([k,o])=>[k, o.sp])) };
+  fRenderMemo();
+}
+function fMemoToggleSp(k, sp){ const a = F.memo.sp[k] = F.memo.sp[k] || []; const i = a.indexOf(sp); if(i>=0) a.splice(i,1); else a.push(sp); fRenderMemo(); }
+function fRenderMemo(){
+  const el = document.getElementById('focus-memo'); if(!el || !F.memo) return;
+  el.style.display = 'block';
+  const M = F.memo;
+  if(M.step==='input'){
+    el.innerHTML = `<div class="setting-label" style="margin:0 0 4px">📋 점검 메모 붙여넣기</div>
+      <div class="setting-desc">현장 점검자가 보낸 메모를 통째로 붙여 넣으세요. 영업시간, 구조 요인, 조치·후속 확인 항목을 나눠서 미리 보여드려요. [온도 관련 조사] / [운영 관련] / [그 외 조치 사항]처럼 대괄호 제목이 있으면 더 정확해요. 메일·전화번호·계정 ID는 자동으로 빼요.</div>
+      <div class="row" style="gap:8px;margin-bottom:6px;font-size:12px">점검일 <input type="date" id="fm-date" value="${M.date}"></div>
+      <textarea id="fm-raw" rows="12" style="width:100%;font-size:12px" placeholder="[온도 관련 조사]\n* 통창 냉기 전이 여부 ...">${escHtml(M.raw||'')}</textarea>
+      <div class="row" style="gap:6px;margin-top:8px"><button class="btn btn-sm btn-primary" onclick="fMemoRead()">읽어서 나누기</button><button class="btn btn-sm" onclick="fCloseMemo()">닫기</button></div>`;
+    return;
+  }
+  const R = M.R, P = fProfile(), names = Object.fromEntries(fStructList().map(([k,l])=>[k,l]));
+  const spaces = fSpaces(fSensorMeta());
+  const opLabel = R.opDays ? [1,2,3,4,5,6,0].map(w=>R.opDays[w] ? `${F_WD[w]} ${R.opDays[w].s}~${R.opDays[w].e}` : `${F_WD[w]} (기존 유지)`).join(' · ') : R.op ? `${R.op.s}~${R.op.e}` : '';
+  const sec = (t, body)=>`<div style="margin-top:12px"><div style="font-weight:600;font-size:13px;margin-bottom:4px">${t}</div>${body}</div>`;
+  el.innerHTML = `<div class="row" style="justify-content:space-between"><div class="setting-label" style="margin:0">📋 점검 메모 — 이렇게 나눠서 저장할게요</div><span class="f-auto">고른 것만 저장돼요. 고칠 건 바로 고치세요.</span></div>
+    ${R.removed?`<div class="f-auto" style="margin-top:4px">🔒 메일·전화번호·계정 ID ${R.removed}곳을 뺐어요.</div>`:''}
+    ${sec('🕘 영업시간 → 지점 프로필', opLabel ? `<label style="display:flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" ${M.useOp?'checked':''} onchange="F.memo.useOp=this.checked"> ${escHtml(opLabel)} <span class="f-auto">(지금: ${escHtml(fOp().label)})</span></label>` : '<span class="f-auto">메모에서 영업시간을 못 찾았어요.</span>')}
+    ${sec('🧱 구조 요인 → 지점 프로필', Object.keys(R.struct).length ? Object.entries(R.struct).map(([k,o])=>`<div style="border:1px solid var(--border);border-radius:6px;padding:6px 8px;margin-bottom:6px;font-size:12px">
+        <label style="display:flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" ${M.useStruct[k]?'checked':''} onchange="F.memo.useStruct['${k}']=this.checked"> <b>${escHtml(names[k]||k)}</b>${P.struct?.[k]?' <span class="f-auto">(이미 체크돼 있음)</span>':''}</label>
+        <div class="f-auto" style="margin:2px 0 4px 22px">근거: ${o.why.map(escHtml).join(' / ')}</div>
+        ${spaces.length?`<div class="row" style="gap:4px;margin-left:22px;flex-wrap:wrap"><span class="f-auto">공간</span>${spaces.map(s=>`<button class="f-chip ${(M.sp[k]||[]).includes(s)?'on':''}" style="padding:1px 8px;font-size:11px" data-k="${k}" data-s="${escAttr(s)}" onclick="fMemoToggleSp(this.dataset.k,this.dataset.s)">${escHtml(s)}</button>`).join('')}<span class="f-auto">(안 고르면 지점 전체)</span></div>`:''}
+      </div>`).join('') : '<span class="f-auto">해당하는 구조 요인을 못 찾았어요. "틈새 바람 없음"처럼 없다고 적힌 건 체크하지 않아요.</span>')}
+    ${sec('📝 현장 점검 기록', `<div class="row" style="gap:8px;font-size:12px;margin-bottom:4px">날짜 <input type="date" id="fm-d1" value="${M.date}"> 분류 <select id="fm-cat">${F_CATS['현장 점검'].map(c=>`<option ${c==='구조 확인'?'selected':''}>${c}</option>`).join('')}</select></div>
+      <textarea id="fm-text" rows="8" style="width:100%;font-size:12px">${escHtml(R.text)}</textarea>
+      <div style="font-size:12px;margin-top:6px">후속 확인 (기기 이상 등 · 한 줄에 하나, '예정'으로 등록)</div>
+      <textarea id="fm-follow" rows="${Math.max(2, R.follow.length+1)}" style="width:100%;font-size:12px">${escHtml(R.follow.join('\n'))}</textarea>`)}
+    ${sec('🔧 조치 기록 (완료)', `<div class="row" style="gap:8px;font-size:12px;margin-bottom:4px">날짜 <input type="date" id="fm-d2" value="${M.date}"></div>
+      <textarea id="fm-acts" rows="${Math.max(2, R.acts.length+1)}" style="width:100%;font-size:12px" placeholder="한 줄에 하나">${escHtml(R.acts.join('\n'))}</textarea>
+      ${R.past.map((p,i)=>`<div style="margin-top:8px;font-size:12px">과거 조치 · ${escHtml(p.label)} <input type="date" id="fm-pd${i}" value="${p.date}"></div><textarea id="fm-pa${i}" rows="${Math.max(2,p.lines.length+1)}" style="width:100%;font-size:12px">${escHtml(p.lines.join('\n'))}</textarea>`).join('')}`)}
+    <div class="row" style="gap:6px;margin-top:12px"><button class="btn btn-sm btn-primary" onclick="fMemoApply()">고른 내용 저장</button><button class="btn btn-sm" onclick="F.memo.step='input';fRenderMemo()">메모 다시 고치기</button><button class="btn btn-sm" onclick="fCloseMemo()">취소</button></div>`;
+}
+function fMemoApply(){
+  if(!F.store || !F.memo) return;
+  const M = F.memo, R = M.R, now = new Date().toISOString(), by = getUserName(true)||'';
+  const saved = [];
+  if(M.useOp){
+    if(R.opDays){ const o = {}; for(let w=0; w<7; w++){ const [s,e] = fOpDay(w); o[w] = R.opDays[w] || { s:fMinToHm(s), e:fMinToHm(e) }; } fSaveProfile('op24', false); fSaveProfile('opDays', o); }
+    else if(R.op){ fSaveProfile('op24', false); fSaveProfile('opDays', null); fSaveProfile('opStart', R.op.s); fSaveProfile('opEnd', R.op.e); }
+    saved.push('영업시간');
+  }
+  const struct = {};
+  Object.entries(M.useStruct).forEach(([k,on])=>{ if(!on) return; struct[k] = true; fSaveStruct(k, true);
+    const sps = M.sp[k]||[]; if(sps.length){ const m = {}; sps.forEach(s=>m[safeKeyStr(s)] = s); const p = F.profile[F.store] = F.profile[F.store] || {}; p.structSp = p.structSp || {}; p.structSp[k] = m; focusProfileRef.child(F.store).child('structSp').child(k).set(m).catch(()=>{}); } });
+  if(Object.keys(struct).length) saved.push(`구조 요인 ${Object.keys(struct).length}개`);
+  const put = rec=>focusRecRef.child(F.store).push().set({ hour:null, sp:'', cause:'', struct:{}, locked:false, by, at:now, editedAt:null, src:'memo', ...rec }).catch(e=>alert('저장하지 못했어요: '+e.message));
+  const text = document.getElementById('fm-text').value.trim();
+  const follow = document.getElementById('fm-follow').value.split('\n').map(s=>s.trim()).filter(Boolean);
+  if(text){ put({ type:'현장 점검', cat:document.getElementById('fm-cat').value, date:document.getElementById('fm-d1').value, text, actions:follow.map(t=>({ text:t, status:'예정' })), struct }); saved.push('현장 점검 기록'+(follow.length?`(후속 ${follow.length}건)`:'')); }
+  const acts = document.getElementById('fm-acts').value.split('\n').map(s=>s.trim()).filter(Boolean);
+  if(acts.length){ put({ type:'조치', cat:'출동', date:document.getElementById('fm-d2').value, text:acts.join('\n'), actions:acts.map(t=>({ text:t, status:'완료' })) }); saved.push(`조치 ${acts.length}건`); }
+  R.past.forEach((p,i)=>{ const ls = document.getElementById('fm-pa'+i).value.split('\n').map(s=>s.trim()).filter(Boolean); if(!ls.length) return;
+    put({ type:'조치', cat:'출동', date:document.getElementById('fm-pd'+i).value, text:`[${p.label}]\n`+ls.join('\n'), actions:ls.map(t=>({ text:t, status:'완료' })) }); saved.push(`과거 조치 ${ls.length}건`); });
+  fCloseMemo();
+  alert(saved.length ? '저장했어요: '+saved.join(', ') : '저장할 항목을 고르지 않았어요.');
+}
+
 function fSaveRecord(ev){
   ev.preventDefault();
   if(!F.store) return;
