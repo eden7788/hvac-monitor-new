@@ -308,6 +308,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:#888}
         <input type="date" id="focus-from" onchange="fSetRange(this.value, null)">
         <span style="font-size:12px;color:var(--text2)">~</span>
         <input type="date" id="focus-to" onchange="fSetRange(null, this.value)">
+        <button class="btn btn-sm" onclick="fPreset('thisweek')">이번 주</button>
         <button class="btn btn-sm" onclick="fPreset('lastweek')">지난주 (월~일)</button>
         <button class="btn btn-sm" onclick="fPreset('latest7')">최근 데이터 7일</button>
         <button class="btn btn-sm" onclick="fPreset('latest30')">30일</button>
@@ -3882,16 +3883,17 @@ function fRerender(){
   F.pending = false; renderFocusTab();
 }
 function fLatestDate(){ const ds = Object.keys(fSensorDays()).sort(); return ds[ds.length-1] || ''; }
+// 기본 조회 기간: 오늘이 속한 주 (월~일)
+function fThisMonday(){ return fMonday(localDateStr(Date.now())); }
 function fDefaultRange(force){
-  const last = fLatestDate();
-  if(!last){ if(force){ F.from = ''; F.to = ''; } return; }
-  if(force || !F.from || !F.to){ F.to = last; F.from = addDays(last, -6); }
+  if(force || !F.from || !F.to){ F.from = fThisMonday(); F.to = addDays(F.from, 6); }
 }
 function fSetRange(from, to){ if(from) F.from = from; if(to) F.to = to; if(F.from>F.to){ const x = F.from; F.from = F.to; F.to = x; } renderFocusTab(); }
 function fPreset(kind){
   const last = fLatestDate() || localDateStr(Date.now());
   if(kind==='latest7'){ F.to = last; F.from = addDays(last,-6); }
   else if(kind==='latest30'){ F.to = last; F.from = addDays(last,-29); }
+  else if(kind==='thisweek'){ F.from = fThisMonday(); F.to = addDays(F.from, 6); }
   else { // 지난주 월~일 (오늘 기준)
     const t = new Date(); const dow = (t.getDay()+6)%7; // 월=0
     const mon = addDays(localDateStr(t.getTime()), -dow-7);
@@ -3901,7 +3903,7 @@ function fPreset(kind){
 }
 
 function fMonday(d){ const dow = (new Date(d+'T00:00').getDay()+6)%7; return addDays(d, -dow); }
-function fWeeks(){ const s = new Set(Object.keys(fSensorDays()).map(fMonday)); return [...s].sort().reverse(); }
+function fWeeks(){ const s = new Set(Object.keys(fSensorDays()).map(fMonday)); s.add(fThisMonday()); return [...s].sort().reverse(); }
 function fPickWeek(mon){ if(!mon) return; F.from = mon; F.to = addDays(mon, 6); renderFocusTab(); }
 
 // ---------- 업로드 ----------
@@ -3989,7 +3991,7 @@ async function fIngestSensor(rows, fname){
   await focusSensorRef.update(flat);
   const ds = [...dates].sort();
   F.store = key; F.brand = F.stores[key].brand;
-  F.to = ds[ds.length-1]; F.from = addDays(F.to, -6);
+  F.from = fMonday(ds[ds.length-1]); F.to = addDays(F.from, 6); // 올린 데이터의 마지막 날이 속한 주
   const nSensors = new Set(Object.values(upd).flatMap(day=>Object.keys(day))).size;
   return `✓ 온습도: ${storeName} · 센서 ${nSensors}개 · ${n.toLocaleString('ko-KR')}행 · ${fMd(ds[0])}~${fMd(ds[ds.length-1])}` + (dup.size ? ` · 공간마다 번호가 겹치는 센서 ${dup.size}종은 공간명을 붙여 구분` : '') + (cleaned ? ` (예전에 섞여 저장된 ${cleaned}건 정리)` : '');
 }
@@ -4717,14 +4719,14 @@ function renderFocusTab(){
   const wsel = document.getElementById('focus-week');
   const weeks = fWeeks();
   const isWeek = F.from && fMonday(F.from)===F.from && F.to===addDays(F.from,6);
-  wsel.innerHTML = (isWeek?'':`<option value="">직접 지정: ${fMd(F.from)} ~ ${fMd(F.to)}</option>`) + weeks.map(w=>{ const days = Object.keys(fSensorDays()).filter(d=>d>=w && d<=addDays(w,6)).length; return `<option value="${w}">${fMd(w)} ~ ${fMd(addDays(w,6))}${days<7?` · ${days}일치`:''}</option>`; }).join('') || '<option value="">데이터 없음</option>';
+  wsel.innerHTML = (isWeek?'':`<option value="">직접 지정: ${fMd(F.from)} ~ ${fMd(F.to)}</option>`) + weeks.map(w=>{ const days = Object.keys(fSensorDays()).filter(d=>d>=w && d<=addDays(w,6)).length; return `<option value="${w}">${w===fThisMonday()?'이번 주 · ':''}${fMd(w)} ~ ${fMd(addDays(w,6))}${days<7?` · ${days}일치`:''}</option>`; }).join('') || '<option value="">데이터 없음</option>';
   wsel.value = isWeek ? F.from : '';
   document.getElementById('focus-from').value = F.from || '';
   document.getElementById('focus-to').value = F.to || '';
 
   const allDates = fDatesInRange();
   if(!allDates.length){
-    cont.innerHTML = `<div class="card"><div class="empty">${Object.keys(fSensorDays()).length ? '이 기간에 온습도 데이터가 없어요. 기간을 바꾸거나 "최근 데이터 7일"을 눌러보세요.' : '아직 이 지점 온습도 데이터가 없어요. 위에 기기별 온습도(시간별) 엑셀을 올려주세요.'}</div></div>`;
+    cont.innerHTML = `<div class="card"><div class="empty">${Object.keys(fSensorDays()).length ? (F.from===fThisMonday() ? '이번 주 온습도 데이터가 아직 없어요. 이번 주 엑셀을 올리거나 <button class="btn btn-sm" onclick="fPreset(\'lastweek\')">지난주 보기</button> <button class="btn btn-sm" onclick="fPreset(\'latest7\')">최근 데이터 7일</button>' : '이 기간에 온습도 데이터가 없어요. 기간을 바꾸거나 "최근 데이터 7일"을 눌러보세요.') : '아직 이 지점 온습도 데이터가 없어요. 위에 기기별 온습도(시간별) 엑셀을 올려주세요.'}</div></div>`;
     prof.innerHTML = renderFocusProfile(fSensorMeta());
     renderFocusRecords(null);
     return;
