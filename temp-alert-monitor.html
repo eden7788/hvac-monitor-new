@@ -665,6 +665,9 @@ function updateAutoStatus(){
   Object.keys(state.inboxFailed||{}).forEach(k=>{ if(Object.keys(state.history).some(h=>safeKeyStr(h)===k)){ delete state.inboxFailed[k]; inboxRef.child(k).remove().catch(()=>{}); } });
   const pretty = k=>{ const m = k.match(/^(\d{4})_(\d{2})_(\d{2})_(\d{4})$/); return m ? `${m[2]}/${m[3]} ${fmtHour(m[4])}` : k; };
   const failed = Object.keys(state.inboxFailed||{}).sort().map(pretty);
+  // 머리글의 '마지막 수집'도 저장된 최근 회차로 맞춤 (이 창에서 직접 올리지 않았어도)
+  const ls = document.getElementById('last-sync');
+  if(ls && last && /아직 불러온 리포트가 없어요|^마지막 수집/.test(ls.textContent) && !ls.dataset.manual) ls.textContent = `마지막 수집: ${last.date} ${fmtHour(last.hour)}`;
   el.textContent = '🤖 자동 수집 켜짐 · 최근 회차 '+(last ? mmdd(last.date)+' '+fmtHour(last.hour) : '없음')
     + (failed.length ? ' · ⚠ 처리 못 한 회차 '+failed.length+'개('+failed.join(', ')+') — 해당 파일을 직접 올려주세요' : '');
 }
