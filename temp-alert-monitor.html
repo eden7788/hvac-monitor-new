@@ -193,6 +193,9 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:#888}
       <label style="font-size:13px;display:flex;align-items:center;gap:5px;cursor:pointer">
         <input type="checkbox" id="urgent-only" onchange="renderDash()"> ⚠️ 긴급만 보기
       </label>
+      <label style="font-size:13px;display:flex;align-items:center;gap:5px;cursor:pointer" title="매장 노트에서 '알려진 원인'으로 표시한 매장을 목록에서 빼요. 긴급이 있는 매장은 그대로 보여요.">
+        <input type="checkbox" id="known-hide" onchange="renderDash()"> 📝 알려진 원인 숨기기
+      </label>
       <select id="action-filter" onchange="renderDash()" style="font-size:13px">
         <option value="all">조치 상태: 전체</option>
         <option value="none">미확인만</option>
@@ -1612,6 +1615,8 @@ function renderDash(){
   if(q){ const bmap = learnedBrandMap(); list = list.filter(s=>storeMatches(s, q, bmap)); }
   if(watchOnly) list = list.filter(isWatched);
   if(urgentOnly) list = list.filter(s=>s.urgent>0);
+  // 알려진 원인 숨기기: 매장 노트에 '알려진 원인'으로 표시한 매장은 빼되, 긴급이 있으면 그대로 보여준다
+  if(document.getElementById('known-hide')?.checked) list = list.filter(s=>{ const n = storeNoteOf(s.name); return !(n && n.known) || s.urgent>0; });
   if(actFilter!=='all'){
     // 조치 상태 필터: 해당 상태인 기기만 남기고, 기기가 하나도 없는 매장은 뺀다
     list = list.map(s=>{
@@ -1653,11 +1658,12 @@ function renderDash(){
       return `<div class="store-row" data-sid="${escAttr(sid)}" onclick="toggleDetail(this.dataset.sid)">
         <span class="watch-star" data-name="${escAttr(s.name)}" onclick="toggleWatchStore(this.dataset.name,event)" title="관심 매장 등록/해제">${watched?'⭐':'☆'}</span>
         <span class="store-name">${escHtml(s.name)}</span>
+        ${storeNoteBadges(s.name)}
         ${hiddenTxt}
         <span style="font-size:12px;color:var(--text2)">${s.count}건</span>
         ${s.urgent>0?`<span class="badge badge-danger">⚠️ ${s.urgent}</span>`:''}
       </div>
-      <div class="store-detail ${open?'open':''}" id="detail-${escAttr(sid)}">${open?renderSensorDetail(s):''}</div>`;
+      <div class="store-detail ${open?'open':''}" id="detail-${escAttr(sid)}">${open?renderStoreDetail(s, sid):''}</div>`;
     }).join('');
     return `<div class="brand-group">
       <div class="brand-head" data-safe="${escAttr(safe)}" onclick="toggleBrandGroup(this.dataset.safe)">
@@ -1925,10 +1931,68 @@ function toggleDetail(sid){
   if(nowOpen){
     state.openStores.add(sid);
     const s = renderedStores[sid];
-    if(s && !el.innerHTML.trim()) el.innerHTML = renderSensorDetail(s);
+    if(s && !el.innerHTML.trim()) el.innerHTML = renderStoreDetail(s, sid);
   } else state.openStores.delete(sid);
   el.classList.toggle('open', nowOpen);
 }
+
+// ---------- 매장 노트 ----------
+// 한 번 쓰면 계속 유효한 매장 특이사항(예: 출입문 이격으로 겨울엔 출입구 쪽 평균이 낮음).
+// 저장: /focusProfile/{매장키}/note = {text, known, by, at} — 집중 매장 분석의 지점 프로필과 같은 곳이라 양쪽에서 같은 내용이 보인다.
+// known = '알려진 원인': 반복 이상의 원인이 확인된 매장. 대시보드에서 숨기기 필터로 뺄 수 있다(긴급은 계속 보임).
+const noteEdit = {}; // 매장키 → 편집 중 초안 {text, known} (다시 그려도 입력이 사라지지 않게)
+function storeNoteOf(name){ const p = (F.profile||{})[fKey(name)]; return p && p.note && String(p.note.text||'').trim() ? p.note : null; }
+function storeStructLabels(name){ const st = (((F.profile||{})[fKey(name)])||{}).struct || {}; return fStructList().filter(([k])=>st[k]).map(([k,l])=>l); }
+function storeNoteBadges(name){
+  const n = storeNoteOf(name); if(!n) return '';
+  return `<span class="badge badge-info" title="${escAttr(n.text)}">📝 노트</span>${n.known?'<span class="badge badge-mute" title="반복 이상의 원인이 확인된 매장이에요">알려진 원인</span>':''}`;
+}
+function renderStoreDetail(s, sid){ return renderStoreNoteBox(s.name, sid) + renderSensorDetail(s); }
+function renderStoreNoteBox(name, sid){
+  const key = fKey(name), n = storeNoteOf(name), st = storeStructLabels(name), ed = noteEdit[key];
+  const head = `<div class="row" style="gap:6px;align-items:center;flex-wrap:wrap"><b style="font-size:12.5px">📝 매장 노트</b>
+    ${n && n.known ? '<span class="badge badge-mute">알려진 원인</span>' : ''}
+    ${st.map(l=>`<span class="badge badge-info" title="현장 점검에서 확인된 구조 요인">${escHtml(l)}</span>`).join(' ')}
+    ${n ? `<span class="f-auto">${escHtml(n.by||'')}${n.by?' · ':''}${escHtml(n.at ? new Date(n.at).toLocaleDateString('ko-KR') : '')}</span>` : ''}
+    <span style="flex:1"></span>
+    ${ed ? '' : `<button class="btn btn-sm" data-name="${escAttr(name)}" data-sid="${escAttr(sid||'')}" onclick="startStoreNote(this.dataset.name, this.dataset.sid)">${n?'수정':'+ 노트 쓰기'}</button>`}
+    <button class="btn btn-sm" data-name="${escAttr(name)}" onclick="openStoreInFocus(this.dataset.name)" title="지점 프로필·운영 패턴을 열어요">집중 분석에서 보기</button></div>`;
+  let body;
+  if(ed){
+    body = `<textarea class="sn-text" rows="3" style="width:100%;margin-top:6px;resize:vertical" placeholder="예) 출입문 이격으로 바람이 많이 들어와 출입구 쪽은 같은 설정이어도 겨울엔 평균 2℃ 낮고 여름엔 1.5℃ 높음. 근거: 11~12월 평균 비교" data-key="${escAttr(key)}" oninput="noteEdit[this.dataset.key].text=this.value">${escHtml(ed.text)}</textarea>
+      <div class="row" style="gap:8px;margin-top:6px;align-items:center;flex-wrap:wrap">
+        <label style="display:flex;gap:5px;align-items:center;font-size:12.5px;cursor:pointer"><input type="checkbox" ${ed.known?'checked':''} data-key="${escAttr(key)}" onchange="noteEdit[this.dataset.key].known=this.checked"> 알려진 원인 (반복 이상의 원인이 확인됨)</label>
+        <span style="flex:1"></span>
+        <button class="btn btn-sm" data-name="${escAttr(name)}" data-sid="${escAttr(sid||'')}" onclick="cancelStoreNote(this.dataset.name, this.dataset.sid)">취소</button>
+        <button class="btn btn-sm btn-primary" data-name="${escAttr(name)}" data-sid="${escAttr(sid||'')}" onclick="commitStoreNote(this.dataset.name, this.dataset.sid)">저장</button>
+      </div>
+      <div class="f-auto" style="margin-top:4px">모두에게 저장돼요. 비워서 저장하면 노트가 지워져요.</div>`;
+  } else body = n ? `<div style="white-space:pre-wrap;font-size:13px;margin-top:4px">${escHtml(n.text)}</div>`
+    : `<div class="f-auto" style="margin-top:4px">아직 노트가 없어요. 반복되는 이상의 원인을 한 번 적어두면 다음부터 여기 바로 보여요.</div>`;
+  return `<div class="store-note" style="border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-bottom:8px;background:var(--surface2)">${head}${body}</div>`;
+}
+function refreshStoreDetail(sid){
+  const el = sid && document.getElementById('detail-'+sid), s = sid && renderedStores[sid];
+  if(el && s && el.classList.contains('open')) el.innerHTML = renderStoreDetail(s, sid); else renderDash();
+}
+function startStoreNote(name, sid){
+  const n = storeNoteOf(name); noteEdit[fKey(name)] = { text:n?n.text:'', known:!!(n&&n.known) };
+  refreshStoreDetail(sid);
+  const ta = document.querySelector(`#detail-${CSS.escape(sid||'')} .sn-text`); if(ta) ta.focus();
+}
+function cancelStoreNote(name, sid){ delete noteEdit[fKey(name)]; refreshStoreDetail(sid); }
+function saveStoreNote(key, text, known){
+  text = String(text||'').trim();
+  const p = F.profile[key] = F.profile[key] || {}, ref = focusProfileRef.child(key).child('note');
+  if(!text){ delete p.note; return ref.remove(); }
+  const rec = { text, known:!!known, by:getUserName(true)||'', at:new Date().toISOString() };
+  p.note = rec; return ref.set(rec);
+}
+function commitStoreNote(name, sid){
+  const key = fKey(name), ed = noteEdit[key]; if(!ed) return;
+  saveStoreNote(key, ed.text, ed.known).then(()=>{ delete noteEdit[key]; renderDash(); }).catch(e=>{ console.error('매장 노트 저장 오류:', e); alert('노트를 저장하지 못했어요. 연결 상태를 확인해 주세요.'); });
+}
+function openStoreInFocus(name){ const key = fAddStore(name); if(key) fBrGo(key); }
 
 // ---------- 히스토리 ----------
 function historyKeysInRange(){
@@ -5096,6 +5160,12 @@ function renderFocusProfile(meta){
   return `<div class="card">
     <div class="setting-label">🗂 지점 프로필 · ${escHtml(fStoreName())}</div>
     <div class="setting-desc">한 번 정해두면 매주 분석과 CS 근거 카드에 계속 쓰여요. 바꾸면 바로 저장돼요.</div>
+    ${(()=>{ const n = p.note || {};
+      return `<div style="margin-bottom:12px">
+        <div style="font-size:12px;font-weight:600;margin-bottom:4px">📝 매장 노트 <span class="f-auto">(대시보드 이상 카드에도 그대로 보여요${n.at?` · 마지막 ${escHtml(n.by||'')} ${escHtml(new Date(n.at).toLocaleDateString('ko-KR'))}`:''})</span></div>
+        <textarea id="fp-note" rows="3" style="width:100%;resize:vertical" placeholder="예) 출입문 이격으로 바람이 많이 들어와 출입구 쪽은 같은 설정이어도 겨울엔 평균 2℃ 낮고 여름엔 1.5℃ 높음. 근거: 11~12월 평균 비교" onchange="fSaveNote()">${escHtml(n.text||'')}</textarea>
+        <label style="display:flex;gap:5px;align-items:center;font-size:12.5px;cursor:pointer;margin-top:4px"><input type="checkbox" id="fp-note-known" ${n.known?'checked':''} onchange="fSaveNote()"> 알려진 원인 (반복 이상의 원인이 확인됨 · 대시보드에서 숨기기 필터로 뺄 수 있어요)</label>
+      </div>`; })()}
     <div class="row" style="margin-bottom:10px;font-size:13px">영업시간
       <label style="display:flex;gap:5px;align-items:center;cursor:pointer"><input type="checkbox" ${p.op24?'checked':''} onchange="fSaveProfile('op24', this.checked)"> 24시간 영업</label>
       ${p.op24 ? '' : fHasOpDays() ? `<span class="f-auto">요일별 (아래)</span>` : `<input type="text" inputmode="numeric" placeholder="09:30" maxlength="5" value="${fMinToHm(fOpRaw()[0])}" style="width:76px;min-width:76px;text-align:center;padding:4px 6px" onchange="fSetOpTime('opStart', this)"> ~ <input type="text" inputmode="numeric" placeholder="19:30" maxlength="5" value="${fMinToHm(fOpRaw()[1])}" style="width:76px;min-width:76px;text-align:center;padding:4px 6px" onchange="fSetOpTime('opEnd', this)"> <span class="f-auto">24시간제 · 마감 시각</span>`}
@@ -5180,6 +5250,11 @@ function fSaveFloor(k, f){ if(!F.store) return; const p = F.profile[F.store] = F
 function fFlToggle(k){ F.flSel = F.flSel || new Set(); if(F.flSel.has(k)) F.flSel.delete(k); else F.flSel.add(k); fRenderSoon(); }
 function fFlSelSpace(sp0){ F.flSel = F.flSel || new Set(); const ms = Object.values(fSensorMeta()).filter(m=>m.sp0===sp0); const all = ms.every(m=>F.flSel.has(m.k)); ms.forEach(m=>all ? F.flSel.delete(m.k) : F.flSel.add(m.k)); fRenderSoon(); }
 function fBulkFloor(){ const f = document.getElementById('fl-fl').value; [...(F.flSel||[])].forEach(k=>fSaveFloor(k, f)); F.flSel = new Set(); fRenderSoon(); }
+function fSaveNote(){
+  if(!F.store) return;
+  const t = document.getElementById('fp-note'), k = document.getElementById('fp-note-known');
+  saveStoreNote(F.store, t ? t.value : '', k ? k.checked : false).catch(e=>{ console.error('매장 노트 저장 오류:', e); alert('노트를 저장하지 못했어요.'); });
+}
 function fSaveProfile(field, val){ if(!F.store) return; const p = F.profile[F.store] = F.profile[F.store] || {}; p[field] = val; focusProfileRef.child(F.store).child(field).set(val).catch(()=>{}); fRenderSoon(); }
 function fToggleStructSp(k, sp){
   if(!F.store) return; const p = F.profile[F.store] = F.profile[F.store] || {}; p.structSp = p.structSp || {}; const m = p.structSp[k] = p.structSp[k] || {};
@@ -5625,7 +5700,12 @@ function initFocus(){
     if(!F.store){ let last = ''; try{ last = localStorage.getItem('focusLastStore')||''; }catch(e){} if(last && F.stores[last]){ fSelectStore(last); return; } }
     fRerender();
   });
-  focusProfileRef.on('value', snap=>{ F.profile = snap.val() || {}; fRerender(); });
+  focusProfileRef.on('value', snap=>{
+    F.profile = snap.val() || {}; fRerender();
+    // 매장 노트·구조 요인이 대시보드에도 보이므로 같이 갱신 (편집 중 초안은 noteEdit에 있어서 다시 그려도 유지되지만, 입력 중엔 커서가 튀지 않게 미룬다)
+    const a = document.activeElement;
+    if(!(a && a.classList && a.classList.contains('sn-text'))) renderDash();
+  });
   focusStructRef.on('value', snap=>{ F.structCustom = snap.val() || {}; fRerender(); });
   focusPosRef.on('value', snap=>{ F.posCustom = snap.val() || {}; fRerender(); });
   focusRecRef.on('value', snap=>{ F.records = snap.val() || {}; fRerender(); });
