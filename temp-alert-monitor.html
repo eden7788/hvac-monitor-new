@@ -4956,6 +4956,31 @@ function renderFocusSummary(A){
 }
 
 // 주차별 비교: 올린 데이터 전체를 월~일 단위로
+// 주차 설정 요약: 그 주 데이터가 있는 날(ds)의 제어 구간을 영업시간과 겹친 분으로 가중해서 모드별로 묶는다.
+// 냉방·난방·송풍을 한 평균에 섞으면 의미가 없으므로 가장 오래 돈 모드 하나와 그 모드의 평균 설정온도를 보여준다.
+function fWeekSetting(w, ds, op){
+  const days = new Set(ds), ctlN = ds.filter(d=>Object.keys(fCtlDays()[d]||{}).length).length;
+  const by = {}; let tot = 0;
+  fIntervals(w, addDays(w,6)).filter(iv=>days.has(iv.date)).forEach(iv=>{
+    let mins = 0; op.hoursOf(iv.date).forEach(h=>{ const a = Math.max(iv.s, h*60), b = Math.min(iv.e, h*60+60); if(b>a) mins += b-a; });
+    if(!mins) return;
+    const k = `${iv.ai?'AI ':''}${iv.mode||'모드 미상'}`;
+    const g = by[k] = by[k] || { mins:0, tw:0, tm:0 };
+    g.mins += mins; tot += mins;
+    if(iv.temp!=null){ g.tw += iv.temp*mins; g.tm += mins; }
+  });
+  const modes = Object.entries(by).map(([k,g])=>({ k, mins:g.mins, pct:tot?g.mins/tot*100:0, temp:g.tm?g.tw/g.tm:null })).sort((a,b)=>b.mins-a.mins);
+  return { ctlN, n:ds.length, tot, modes, top:modes[0]||null };
+}
+function fWeekSetCell(s, ps){
+  if(!s || !s.n) return '<td>-</td>';
+  const cov = `제어 ${s.ctlN}/${s.n}일`, thin = s.ctlN*2 < s.n;
+  const tip = s.modes.map(m=>`${m.k}${m.temp!=null?' '+f1(m.temp)+'°':''} · ${Math.round(m.pct)}% (${Math.round(m.mins/60)}시간)`).join('\n') || '영업시간 중 20분 넘게 가동한 기록 없음';
+  if(!s.top) return `<td class="c" style="opacity:.55" title="${escAttr(tip)}"><b style="font-weight:400;color:var(--text3)">${s.ctlN?'가동 없음':'이력 없음'}</b><small>${cov}</small></td>`;
+  const t = s.top, pt = ps && ps.top && ps.top.k===t.k ? ps.top.temp : null, d = t.temp!=null && pt!=null ? t.temp-pt : null;
+  const t2 = t.pct<60 ? s.modes[1] : null; // 1위 모드가 60% 미만이면 2위도 같이 보여줘야 오해가 없다
+  return `<td class="c" style="${thin?'opacity:.55':''}" title="${escAttr('에어컨별 가동 시간 합계 기준\n' + tip + (thin?'\n제어 이력이 있는 날이 절반이 안 돼요. 참고만 하세요.':''))}"><b>${escHtml(t.k)}${t.temp!=null?' '+f1(t.temp)+'°':''}${d!=null && Math.abs(d)>=0.5?` <span style="font-size:11px;font-weight:400;color:${d>0?'var(--warn)':'var(--info)'}">${d>0?'▲':'▼'}${f1(Math.abs(d))}</span>`:''}</b><small>${Math.round(t.pct)}%${t2?` · ${escHtml(t2.k)}${t2.temp!=null?' '+f1(t2.temp)+'°':''} ${Math.round(t2.pct)}%`:''}<br>${cov}</small></td>`;
+}
 function renderFocusWeeksCard(A){
   const weeks = fWeeks().slice(0,12);
   if(weeks.length<2) return '';
@@ -4968,14 +4993,14 @@ function renderFocusWeeksCard(A){
     const sun = ds.filter(d=>{ const c = fWxClass(d); return c && c.k==='sun'; }).length;
     let bot = 0; Object.values(state.history).forEach(h=>{ if(h.date>=w && h.date<=addDays(w,6)) (h.stores||[]).forEach(s=>{ if(normStore(s.name)===nm) bot += s.count||0; }); });
     const cs = fRecordsList().filter(r=>r.type==='CS' && r.date>=w && r.date<=addDays(w,6)).length;
-    return { w, ds, cells, wx, sun, bot, cs };
+    return { w, ds, cells, wx, sun, bot, cs, set:fWeekSetting(w, ds, op) };
   });
   return `<div class="card">
     <div class="setting-label">🗓 주차별 비교</div>
-    <div class="setting-desc">올린 데이터를 월~일 주차로 묶은 영업시간 평균이에요. 행을 누르면 그 주차로 이동해요. 화살표는 전주 대비 변화예요.</div>
-    <div class="f-scroll"><table class="f-tbl"><thead><tr><th class="l">주차</th><th>데이터</th>${sps.map(sp=>`<th>${escHtml(sp)}</th>`).join('')}<th>외기 평균</th><th>맑은 날</th><th>봇 판정</th><th>CS</th></tr></thead><tbody>
+    <div class="setting-desc">올린 데이터를 월~일 주차로 묶은 영업시간 평균이에요. 행을 누르면 그 주차로 이동해요. 화살표는 전주 대비 변화예요. 설정(가동)은 영업시간에 가장 오래 돈 모드와 그 모드의 평균 설정온도(가동 시간 가중)이고, 제어 이력이 있는 날만으로 계산해요. 스케줄 자동 ON/OFF처럼 이력에 안 남는 가동은 빠지니 제어 일수가 적은 주차(흐리게 표시)는 참고만 하세요.</div>
+    <div class="f-scroll"><table class="f-tbl"><thead><tr><th class="l">주차</th><th>데이터</th>${sps.map(sp=>`<th>${escHtml(sp)}</th>`).join('')}<th>외기 평균</th><th>설정(가동)</th><th>맑은 날</th><th>봇 판정</th><th>CS</th></tr></thead><tbody>
     ${rows.map((r,i)=>{ const prev = rows[i+1]; const on = F.from===r.w && F.to===addDays(r.w,6);
-      return `<tr style="cursor:pointer;${on?'background:var(--info-bg)':''}" onclick="fPickWeek('${r.w}')"><td class="l"><b>${fMd(r.w)}</b> ~ ${fMd(addDays(r.w,6))}</td><td>${r.ds.length}일</td>${r.cells.map((v,j)=>{ const pv = prev ? prev.cells[j] : null; const d = v!=null && pv!=null ? v-pv : null; return `<td class="c"><b>${f1(v)}°</b>${d!=null && Math.abs(d)>=0.3?`<small style="color:${d>0?'var(--warn)':'var(--info)'}">${d>0?'▲':'▼'} ${f1(Math.abs(d))}</small>`:''}</td>`; }).join('')}<td>${r.wx==null?'-':f1(r.wx)+'°'}</td><td>${r.sun}일</td><td>${r.bot?`<span class="badge badge-danger">${r.bot}건</span>`:'-'}</td><td>${r.cs?`<span class="badge badge-danger">${r.cs}건</span>`:'-'}</td></tr>`; }).join('')}
+      return `<tr style="cursor:pointer;${on?'background:var(--info-bg)':''}" onclick="fPickWeek('${r.w}')"><td class="l"><b>${fMd(r.w)}</b> ~ ${fMd(addDays(r.w,6))}</td><td>${r.ds.length}일</td>${r.cells.map((v,j)=>{ const pv = prev ? prev.cells[j] : null; const d = v!=null && pv!=null ? v-pv : null; return `<td class="c"><b>${f1(v)}°</b>${d!=null && Math.abs(d)>=0.3?`<small style="color:${d>0?'var(--warn)':'var(--info)'}">${d>0?'▲':'▼'} ${f1(Math.abs(d))}</small>`:''}</td>`; }).join('')}<td>${r.wx==null?'-':f1(r.wx)+'°'}</td>${fWeekSetCell(r.set, prev && prev.set)}<td>${r.sun}일</td><td>${r.bot?`<span class="badge badge-danger">${r.bot}건</span>`:'-'}</td><td>${r.cs?`<span class="badge badge-danger">${r.cs}건</span>`:'-'}</td></tr>`; }).join('')}
     </tbody></table></div>
   </div>`;
 }
