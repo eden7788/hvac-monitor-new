@@ -80,6 +80,25 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:#888}
 .drop-hint{font-size:12px;color:var(--text3);margin-top:6px}
 .meta-label{display:inline-block;font-size:10px;font-weight:700;color:var(--text2);background:var(--surface2);border-radius:4px;padding:1px 5px;margin-right:5px;vertical-align:middle}
 .f-chip{padding:5px 12px;border:1px solid var(--border2);border-radius:20px;font-size:13px;background:var(--surface);font-family:inherit;cursor:pointer;color:var(--text)}
+.cov-wrap{overflow:auto;max-height:480px;margin-top:8px}
+table.cov{border-collapse:collapse;font-size:12px}
+table.cov th,table.cov td{padding:0;border:0}
+table.cov th.wh{font-size:10px;font-weight:600;color:var(--text3);text-align:left;padding:0 0 3px 2px;border-left:1px solid var(--border2)}
+table.cov td.cv{width:11px;min-width:11px;height:16px;padding:1px}
+table.cov td.cv i{display:block;width:10px;height:14px;border-radius:2px;background:#ebe9e4}
+table.cov td.cv.mo{border-left:1px solid var(--border2);padding-left:2px}
+table.cov td.cv.c1 i{background:#7aa9e0}table.cov td.cv.c2 i{background:#e6c35a}table.cov td.cv.c3 i{background:#5fb37a}
+table.cov td.cv.fu i{background:transparent;border:1px dashed var(--border2);box-sizing:border-box}
+table.cov td.cv.td i{outline:2px solid var(--text);outline-offset:-1px}
+table.cov td.nm{white-space:nowrap;padding:1px 10px 1px 0;max-width:210px;overflow:hidden;text-overflow:ellipsis}
+table.cov td.nm button{border:0;background:none;padding:0;font:inherit;color:var(--text);cursor:pointer;text-align:left}
+table.cov td.nm button:hover{text-decoration:underline}
+table.cov tr.sel td.nm button{font-weight:700}
+table.cov thead th{position:sticky;top:0;background:var(--surface);z-index:1}table.cov td.nm{position:sticky;left:0;background:var(--surface)}
+table.cov td.gp{white-space:nowrap;padding:1px 0 1px 12px;color:var(--text2);font-size:11px}
+table.cov tr.bh td{padding:8px 0 3px;font-weight:700;font-size:12px;color:var(--text2)}
+.cov-lg{display:inline-flex;align-items:center;gap:4px;margin-right:10px;font-size:11px;color:var(--text2)}.cov-lg i{display:inline-block;width:10px;height:12px;border-radius:2px}
+#focus-cov-card summary{cursor:pointer;list-style:none}#focus-cov-card summary::-webkit-details-marker{display:none}
 .f-chip.on{background:var(--text);color:#fff;border-color:transparent}
 .f-chip small{opacity:.7;margin-left:3px}
 .f-stat-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:10px}
@@ -329,6 +348,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:#888}
       <div class="drop-hint">① 기기별 온습도(시간별) 엑셀 ② 제어 이력(관리자 페이지 제어 이력 또는 기기 이력 Device History) ③ CRM 상담 이력 엑셀을 한꺼번에 올려도 돼요. 같은 시간대는 AI 온도까지 있는 기기 이력이 우선이에요. 파일 종류는 자동으로 구분하고, 기간이 겹치면 새 값으로 덮어써요. 봇 레포트와 날씨는 자동으로 붙어요.</div>
     </div>
     <div class="status-line" id="focus-upload-status"></div>
+    <div id="focus-cov-line"></div>
   </div>
 
   <div id="focus-content"></div>
@@ -374,6 +394,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:#888}
 
 <!-- ===== 설정 ===== -->
 <div id="tab-settings" class="section">
+  <div class="card" id="focus-cov-card"></div>
   <div class="card">
     <div class="setting-row">
       <div class="setting-label">👤 내 이름</div>
@@ -505,7 +526,7 @@ function switchTab(t, el){
   el.classList.add('active');
   if(t==='history'){renderHistoryList();populateTrendSuggestions();renderTrend();renderCommentHistory();renderDeviceHistoryResult();}
   if(t==='control') renderControlTab();
-  if(t==='settings') renderStoreLocations();
+  if(t==='settings'){ renderStoreLocations(); renderFocusCov(); }
   if(t==='brand') renderBrandTab();
   if(t==='focus'){ renderFocusTab(); try{ history.replaceState(null,'','#focus'); }catch(e){} }
   else if(location.hash==='#focus'){ try{ history.replaceState(null,'',location.pathname+location.search); }catch(e){} }
@@ -4012,6 +4033,148 @@ function fChangeGroup(){
 }
 function fSelectSub(s){ F.sub = F.sub===s ? '' : s; fRenderChips(); }
 function fSelectBrand(b){ F.brand = b; F.sub = ''; const first = Object.entries(F.stores).filter(([k,s])=>s.brand===b).sort((a,c)=>a[1].name.localeCompare(c[1].name,'ko'))[0]; fSelectStore(first ? first[0] : null); }
+// ---------- 업로드 현황 ----------
+// 매장마다 DB에 어느 날짜 데이터가 있는지(날짜 목록만, shallow) 가볍게 받아 매장×날짜 표로 보여준다.
+// '파일을 올렸는지'가 아니라 '그 날짜 데이터가 있는지'라서, 원래 기록이 없는 날(수동 제어 없음·기기 꺼짐)도 빈칸이다.
+const F_COV_WEEKS = 6;
+F.cov = null; F.covLoading = false; F.covErr = ''; F.covAt = 0;
+F.covOpen = (()=>{ try{ return localStorage.getItem('focusCovOpen')!=='0'; }catch(e){ return false; } })();
+F.covBrand = ''; F.covView = 'all';
+async function fCovFetch(path){
+  const url = FIREBASE_CONFIG.databaseURL + path.split('/').map(encodeURIComponent).join('/') + '.json?shallow=true';
+  const r = await withTimeout(fetch(url), 15000);
+  if(!r.ok) throw new Error('HTTP '+r.status);
+  return Object.keys((await r.json()) || {}).filter(d=>/^\d{4}-\d\d-\d\d$/.test(d)).sort();
+}
+// 날짜 색인 /focusCoverage/{지점}: { s:{날짜:1}, c:{날짜:1}, ok:1 } — 올릴 때마다 날짜를 적어 두고, 화면은 이것만 한 번에 읽는다.
+// ok가 없는 지점(색인 만들기 전에 올린 데이터)은 날짜 목록을 직접 받아서 색인을 한 번 채운다.
+const focusCovRef = db.ref('/focusCoverage');
+function fCovMark(key, kind, dates, on){
+  if(!key || !dates || !dates.length) return;
+  const u = {}; dates.forEach(d=>{ u[`${key}/${kind}/${d}`] = on ? 1 : null; });
+  focusCovRef.update(u).catch(()=>{});
+  if(F.cov){ const c = F.cov[key] = F.cov[key] || { s:[], c:[] }; const set = new Set(c[kind]); dates.forEach(d=>on ? set.add(d) : set.delete(d)); c[kind] = [...set].sort(); }
+}
+async function fCovFetchRetry(path){
+  for(let a=0;; a++){ try{ return await fCovFetch(path); }catch(e){ if(a>=3) throw e; await new Promise(r=>setTimeout(r, 400*(a+1))); } }
+}
+async function fCovLoad(force){
+  if(F.covLoading || (F.cov && !force)) return;
+  F.covLoading = true; F.covErr = ''; F.covProg = ''; renderFocusCov();
+  const keys = Object.keys(F.stores), cov = {};
+  if(!keys.length){ F.covLoading = false; F.covErr = '지점 목록을 아직 못 불러왔어요. 잠시 뒤 새로고침을 눌러주세요.'; renderFocusCov(); return; }
+  let idx = {};
+  try{ idx = (await withTimeout(focusCovRef.once('value'), 20000)).val() || {}; }catch(e){}
+  const todo = [];
+  keys.forEach(k=>{ const x = idx[k]; if(x && x.ok) cov[k] = { s:Object.keys(x.s||{}).sort(), c:Object.keys(x.c||{}).sort() }; else todo.push(k); });
+  let i = 0, done = 0, fail = 0;
+  const worker = async ()=>{ while(i<todo.length){ const k = todo[i++];
+    try{
+      const s = await fCovFetchRetry('/focusSensor/'+k), c = await fCovFetchRetry('/focusControl/'+k);
+      cov[k] = { s, c };
+      const u = { [`${k}/ok`]:1 }; s.forEach(d=>{ u[`${k}/s/${d}`] = 1; }); c.forEach(d=>{ u[`${k}/c/${d}`] = 1; });
+      focusCovRef.update(u).catch(()=>{});
+    }catch(e){ fail++; }
+    done++; F.covProg = `처음 한 번만 색인을 만드는 중… ${done}/${todo.length}곳`; if(done%10===0) renderFocusCov();
+  } };
+  await Promise.all(Array.from({ length:3 }, worker));
+  F.cov = cov; F.covLoading = false; F.covAt = Date.now(); F.covProg = '';
+  F.covErr = fail ? `${fail}곳은 불러오지 못했어요 (새로고침을 눌러 다시 시도)` : '';
+  renderFocusCov();
+}
+// 지금 보고 있는 지점은 실시간으로 받아 둔 데이터를, 나머지는 불러온 날짜 목록 + 이후 올린 것(로컬)을 합쳐서 씀
+function fCovDays(k){
+  const c = (F.cov||{})[k] || {};
+  const live = o=>Object.keys(o||{});
+  if(k===F.store && F.sensor[k]) return { s: live(F.sensor[k]).sort(), c: live(F.ctl[k]).sort() };
+  const u = (a,b)=>[...new Set([...(a||[]), ...b])].sort();
+  return { s: u(c.s, live(F.sensor[k])), c: u(c.c, live(F.ctl[k])) };
+}
+function fCovRuns(dates){ const out = []; dates.forEach(d=>{ const l = out[out.length-1]; if(l && addDays(l[1],1)===d) l[1] = d; else out.push([d, d]); }); return out; }
+function fCovRunTxt([a,b]){ return a===b ? mmdd(a) : `${mmdd(a)}~${mmdd(b)}`; }
+function fCovList(runs, max){ return runs.slice(0, max).map(fCovRunTxt).join(', ') + (runs.length>max ? ` 외 ${runs.length-max}구간` : ''); }
+function fCovMissing(set, days){ return fCovRuns(days.filter(d=>!set.has(d))); }
+// 선택한 지점의 데이터 범위 한 줄 (업로드 카드 아래)
+function fCovLine(){
+  if(!F.store) return '';
+  const s = Object.keys(fSensorDays()).sort(), c = Object.keys(fCtlDays()).sort();
+  const y = addDays(localDateStr(Date.now()), -1);
+  let st;
+  if(!s.length) st = '<b style="color:var(--red)">온습도 없음</b>';
+  else {
+    const gaps = fCovMissing(new Set(s), datesBetween(s[0], s[s.length-1]));
+    st = `온습도 <b>${mmdd(s[0])}~${mmdd(s[s.length-1])}</b> ${s.length}일`
+      + (gaps.length ? ` · <span style="color:var(--red)">중간에 빠짐 ${fCovList(gaps, 4)}</span>` : ' · 중간에 빠진 날 없음')
+      + (s[s.length-1] < y ? ` · <span style="color:#c77700">${mmdd(addDays(s[s.length-1],1))}~ 아직 없음</span>` : '');
+  }
+  const ct = c.length ? `제어 <b>${fCovList(fCovRuns(c), 4)}</b> (${c.length}일)` : '<span style="color:var(--text3)">제어 이력 없음</span>';
+  return `<div style="font-size:12px;color:var(--text2);margin-top:8px">📦 데이터 범위 · ${st} · ${ct} · <a href="#" onclick="switchTab('settings', document.querySelector('.tab[onclick*=settings]'));return false" style="color:var(--text3)">전체 지점 업로드 현황 →</a></div>`;
+}
+function fCovToggle(open){
+  F.covOpen = open; try{ localStorage.setItem('focusCovOpen', open?'1':'0'); }catch(e){}
+  if(open && !F.cov) fCovLoad(); else renderFocusCov();
+}
+function fCovPick(k){ switchTab('focus', document.getElementById('tab-btn-focus')); fSelectStore(k); window.scrollTo(0, 0); }
+function renderFocusCov(){
+  const el = document.getElementById('focus-cov-card'); if(!el) return;
+  if(F.covOpen && !F.cov && !F.covLoading){ fCovLoad(); return; }
+  const today = localDateStr(Date.now()), y = addDays(today, -1);
+  const from = addDays(fMonday(today), -7*(F_COV_WEEKS-1)), days = datesBetween(from, addDays(fMonday(today), 6));
+  const w7 = datesBetween(addDays(y, -6), y);
+  const keys = Object.keys(F.stores).sort((a,b)=>{ const A = F.stores[a].name, B = F.stores[b].name; return brandOf(A).localeCompare(brandOf(B),'ko') || A.localeCompare(B,'ko'); });
+  const info = {};
+  if(F.cov) keys.forEach(k=>{
+    const d = fCovDays(k), ss = new Set(d.s), cs = new Set(d.c);
+    info[k] = { ss, cs, s:d.s, c:d.c, sMiss7: w7.filter(x=>!ss.has(x)).length, cNone7: !w7.some(x=>cs.has(x)) };
+  });
+  const nS = keys.filter(k=>info[k] && info[k].sMiss7).length, nC = keys.filter(k=>info[k] && info[k].cNone7).length;
+  const head = F.cov
+    ? `<span style="font-size:12px;color:var(--text2);font-weight:400;margin-left:8px">최근 7일(${mmdd(w7[0])}~${mmdd(y)}) 온습도 빠진 곳 <b style="color:${nS?'var(--red)':'inherit'}">${nS}</b> · 제어 이력 없는 곳 <b>${nC}</b> / 전체 ${keys.length}곳</span>`
+    : `<span style="font-size:12px;color:var(--text3);font-weight:400;margin-left:8px">${F.covLoading ? '불러오는 중…' : '펼치면 지점별로 어느 날짜가 올라가 있는지 보여줘요'}</span>`;
+  let body = '';
+  if(F.covOpen){
+    if(F.covLoading && !F.cov) body = `<div class="empty">${F.covProg || `지점 ${keys.length}곳의 날짜 목록을 불러오는 중…`}</div>`;
+    else if(F.cov){
+      const brands = [...new Set(keys.map(k=>brandOf(F.stores[k].name)))];
+      if(F.covBrand && !brands.includes(F.covBrand)) F.covBrand = '';
+      let list = keys.filter(k=>!F.covBrand || brandOf(F.stores[k].name)===F.covBrand);
+      if(F.covView==='s7') list = list.filter(k=>info[k].sMiss7);
+      if(F.covView==='c7') list = list.filter(k=>info[k].cNone7);
+      const weeks = []; for(let i=0;i<days.length;i+=7) weeks.push(days[i]);
+      const win = days.filter(d=>d<=y);
+      let lastB = '';
+      const rows = list.map(k=>{
+        const s = F.stores[k], b = brandOf(s.name), I = info[k];
+        let bh = '';
+        if(!F.covBrand && b!==lastB){ lastB = b; bh = `<tr class="bh"><td colspan="${days.length+2}">${escHtml(b)} <span style="font-weight:400">(${list.filter(x=>brandOf(F.stores[x].name)===b).length})</span></td></tr>`; }
+        const cells = days.map((d,i)=>{
+          const fu = d>today, has = (I.ss.has(d)?1:0) + (I.cs.has(d)?2:0);
+          const tip = `${fMd(d)} · 온습도 ${I.ss.has(d)?'있음':'없음'} · 제어 ${I.cs.has(d)?'있음':'없음'}`;
+          return `<td class="cv ${i%7===0?'mo':''} ${fu?'fu':'c'+has} ${d===today?'td':''}" title="${fu?fMd(d):tip}"><i></i></td>`;
+        }).join('');
+        const sm = fCovMissing(I.ss, win), cr = fCovRuns(I.c.filter(d=>d>=from && d<=today));
+        const sTxt = !I.s.length ? '<span style="color:var(--red)">온습도 없음</span>'
+          : sm.length ? `온습도 빠짐 <span style="color:var(--red)">${fCovList(sm, 3)}</span>` : '온습도 빠진 날 없음';
+        const cTxt = !I.c.length ? '제어 없음' : cr.length ? `제어 ${fCovList(cr, 3)}` : `제어 이 기간 없음 (마지막 ${mmdd(I.c[I.c.length-1])})`;
+        return bh + `<tr class="${k===F.store?'sel':''}"><td class="nm"><button data-k="${escAttr(k)}" onclick="fCovPick(this.dataset.k)" title="${escAttr(s.name)} 선택">${escHtml(s.name)}</button></td>${cells}<td class="gp">${sTxt} · ${cTxt}</td></tr>`;
+      }).join('');
+      body = `<div class="row" style="gap:6px;margin-top:10px;flex-wrap:wrap">
+          <select onchange="F.covBrand=this.value;renderFocusCov()"><option value="">브랜드 전체</option>${brands.map(b=>`<option value="${escAttr(b)}" ${b===F.covBrand?'selected':''}>${escHtml(b)}</option>`).join('')}</select>
+          <select onchange="F.covView=this.value;renderFocusCov()">
+            <option value="all" ${F.covView==='all'?'selected':''}>전체 지점</option>
+            <option value="s7" ${F.covView==='s7'?'selected':''}>최근 7일 온습도 빠진 곳만 (${nS})</option>
+            <option value="c7" ${F.covView==='c7'?'selected':''}>최근 7일 제어 이력 없는 곳만 (${nC})</option>
+          </select>
+          <button class="btn btn-sm" onclick="fCovLoad(true)" ${F.covLoading?'disabled':''}>${F.covLoading?'불러오는 중…':'↻ 새로고침'}</button>
+          <span style="font-size:11px;color:var(--text3)">${F.covAt ? new Date(F.covAt).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'})+' 기준' : ''}${F.covErr ? ' · <span style="color:var(--red)">'+escHtml(F.covErr)+'</span>' : ''}</span>
+        </div>
+        <div style="margin-top:8px"><span class="cov-lg"><i style="background:#5fb37a"></i>둘 다 있음</span><span class="cov-lg"><i style="background:#7aa9e0"></i>온습도만</span><span class="cov-lg"><i style="background:#e6c35a"></i>제어만</span><span class="cov-lg"><i style="background:#ebe9e4"></i>없음</span><span class="cov-lg"><i style="outline:2px solid var(--text);outline-offset:-1px;background:#ebe9e4"></i>오늘</span></div>
+        <div class="setting-desc" style="margin-top:4px">'파일을 올렸는지'가 아니라 '그 날짜 데이터가 DB에 있는지'예요. 제어 이력은 수동 조작이 없는 날·스케줄만 돈 날은 원래 비어요. 지점 이름을 누르면 집중 매장 분석 탭에서 그 지점이 선택돼서 바로 올릴 수 있어요.</div>
+        ${list.length ? `<div class="cov-wrap"><table class="cov"><thead><tr><th></th>${weeks.map(w=>`<th class="wh" colspan="7">${mmdd(w)}~</th>`).join('')}<th></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<div class="empty">조건에 맞는 지점이 없어요 👍</div>'}`;
+    }
+  }
+  el.innerHTML = `<details ${F.covOpen?'open':''} ontoggle="if(this.open!==F.covOpen)fCovToggle(this.open)"><summary><span class="setting-label" style="margin:0;display:inline">📦 업로드 현황 ${F.covOpen?'▾':'▸'}</span>${head}</summary>${body}</details>`;
+}
 async function fSelectStore(key){
   F.store = key; F.editing = null; F.flSel = new Set();
   if(key && F.stores[key]) F.brand = F.stores[key].brand;
@@ -4153,6 +4316,7 @@ async function fIngestSensor(rows, fname){
   dup.forEach(sn=>{ const ok = safeKeyStr(sn); dates.forEach(d=>{ if(cur[d] && cur[d][ok]){ flat[`${key}/${d}/${ok}`] = null; cleaned++; } }); });
   await focusSensorRef.update(flat);
   const ds = [...dates].sort();
+  fCovMark(key, 's', ds, true);
   F.store = key; F.brand = F.stores[key].brand;
   F.from = fMonday(ds[ds.length-1]); F.to = addDays(F.from, 6); // 올린 데이터의 마지막 날이 속한 주
   const nSensors = new Set(Object.values(upd).flatMap(day=>Object.keys(day))).size;
@@ -4190,6 +4354,7 @@ async function fIngestControl(rows, fname){
   }));
   if(n) await focusCtlRef.update(flat);
   const ds = [...dates].sort();
+  fCovMark(key, 'c', ds, true);
   const span = ds.length>4 ? `${fMd(ds[0])}~${fMd(ds[ds.length-1])} 중 ${ds.length}일` : ds.map(fMd).join(', ');
   return `✓ 제어 이력: ${storeName} · ${n}건${ds.length?' · '+span:''}` + (skipped ? ` · Device History가 있는 구간 ${skipped}건은 건너뜀` : '') + (removed ? ` · 예전 기록 ${removed}건 정리` : '') + (fileStore ? '' : nameStore ? ` (장소명이 비어 있어 파일 이름으로 지점을 찾았어요${isNew?' · 새 지점으로 추가':''})` : ' (장소명이 비어 있고 파일 이름에서도 지점을 못 찾아 선택한 지점에 저장)');
 }
@@ -4237,6 +4402,7 @@ async function fIngestDevHist(rows, fname){
     upd[`${key}/${d}`] = day;
   });
   await focusCtlRef.update(upd);
+  fCovMark(key, 'c', dates, true);
   return `✓ 기기 이력: ${name} · ${n}건 (AI 제어 ${ai} · 동기화 기록 ${sync}) · ${fMd(dates[0])}~${fMd(dates[dates.length-1])}` + (linked ? ` · 매장 번호 ${sid}를 이 지점에 연결했어요` : '');
 }
 
@@ -4891,6 +5057,8 @@ function renderFocusTab(){
   document.getElementById('focus-records-card').style.display = show ? 'block' : 'none';
   const cont = document.getElementById('focus-content'), prof = document.getElementById('focus-profile');
   const noteEl = document.getElementById('focus-note');
+  const covLine = document.getElementById('focus-cov-line');
+  if(covLine) covLine.innerHTML = show ? fCovLine() : '';
   if(noteEl) noteEl.innerHTML = show ? `<div class="card" style="padding:10px 14px">${renderStoreNoteBox(fStoreName(), FOCUS_NOTE)}</div>` : '';
   if(!show){ cont.innerHTML = ''; prof.innerHTML = ''; return; }
   const wsel = document.getElementById('focus-week');
@@ -5266,6 +5434,7 @@ async function fDeleteData(){
       const ref = (k==='sensor'?focusSensorRef:focusCtlRef).child(F.store);
       if(all) await ref.remove(); else { const u = {}; days.forEach(d=>u[d] = null); await ref.update(u); }
       const local = (k==='sensor'?F.sensor:F.ctl)[F.store]; if(local) days.forEach(d=>{ delete local[d]; });
+      fCovMark(F.store, k==='sensor'?'s':'c', days, false);
     }
     alert('삭제했어요.'); renderFocusTab();
   }catch(e){ alert('삭제하지 못했어요: '+(e.message||e)); }
