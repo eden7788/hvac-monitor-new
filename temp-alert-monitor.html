@@ -166,6 +166,7 @@ table.cov tr.bh td{padding:8px 0 3px;font-weight:700;font-size:12px;color:var(--
   <button class="tab" onclick="switchTab('control',this)">제어 이력</button>
   <button class="tab" id="tab-btn-focus" onclick="switchTab('focus',this)">집중 매장 분석</button>
   <button class="tab" id="tab-btn-brand" onclick="switchTab('brand',this)">브랜드 레포트</button>
+  <button class="tab" id="tab-btn-hub" onclick="switchTab('hub',this)">관제 연동</button>
   <button class="tab" onclick="switchTab('settings',this)">설정</button>
 </div>
 
@@ -393,8 +394,43 @@ table.cov tr.bh td{padding:8px 0 3px;font-weight:700;font-size:12px;color:var(--
 </div>
 
 <!-- ===== 설정 ===== -->
+<div id="tab-hub" class="section">
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <div class="setting-label" style="margin:0">🛰 관제 아티팩트 연동</div>
+      <span class="row" style="gap:8px"><span id="hub-tab-status" style="font-size:12px;color:var(--text2)"></span><button class="btn btn-sm" onclick="hubPull(true)">새로 받기</button></span>
+    </div>
+    <div class="setting-desc" style="margin:6px 0 0">'고객사 서비스 관제' 아티팩트에서 팀원이 남긴 특이사항과 연결 끊김 현황이에요. 여기서 남긴 조치 상태·코멘트·매장 메모는 아티팩트의 '특이사항·현황' 탭에 보여요. 연결 주소는 설정 탭에서 넣어요.</div>
+  </div>
+  <div class="card">
+    <div class="row" style="justify-content:space-between;margin-bottom:8px">
+      <div class="setting-label" style="margin:0">📝 특이사항·현황</div>
+      <span class="row" style="gap:10px"><input type="text" id="hub-memo-q" placeholder="매장·작성자·내용 검색" style="width:200px" oninput="renderHubTab()"><label style="font-size:12px;color:var(--text2)"><input type="checkbox" id="hub-memo-done" onchange="renderHubTab()"> 해결된 것도 보기</label></span>
+    </div>
+    <div id="hub-memo"></div>
+  </div>
+  <div class="card">
+    <div class="row" style="justify-content:space-between;margin-bottom:8px">
+      <div class="setting-label" style="margin:0">🔌 매장별 미완료 연결 끊김</div>
+      <input type="text" id="hub-st-q" placeholder="고객사·매장 검색" style="width:200px" oninput="renderHubTab()">
+    </div>
+    <div id="hub-status-list" style="overflow-x:auto"></div>
+  </div>
+</div>
+
 <div id="tab-settings" class="section">
   <div class="card" id="focus-cov-card"></div>
+  <div class="card">
+    <div class="setting-label">🔗 관제 아티팩트 연동</div>
+    <div class="setting-desc">연동 허브 시트의 Apps Script 웹 앱 URL과 연동 키를 넣으면, 이 화면의 조치 상태·코멘트·매장 메모를 허브로 보내고 아티팩트의 특이사항·현황을 받아와요. 이 브라우저에만 저장됩니다. 연락처(전화번호)는 가려서 보내요.</div>
+    <div class="row" style="gap:6px">
+      <input type="url" id="hub-url" placeholder="https://script.google.com/macros/s/…/exec" style="flex:1;min-width:280px">
+      <input type="password" id="hub-token" placeholder="연동 키" style="width:220px" autocomplete="off">
+      <button class="btn btn-sm btn-primary" onclick="saveHubCfg()">저장·연결 확인</button>
+      <button class="btn btn-sm" onclick="clearHubCfg()">연동 해제</button>
+    </div>
+    <div id="hub-status" style="font-size:12px;color:var(--text2);margin-top:6px"></div>
+  </div>
   <div class="card">
     <div class="setting-row">
       <div class="setting-label">👤 내 이름</div>
@@ -528,6 +564,8 @@ function switchTab(t, el){
   if(t==='control') renderControlTab();
   if(t==='settings'){ renderStoreLocations(); renderFocusCov(); }
   if(t==='brand') renderBrandTab();
+  if(t==='hub'){ renderHubTab(); hubPull(false); }
+  if(t==='settings') hubRenderStatus();
   if(t==='focus'){ renderFocusTab(); try{ history.replaceState(null,'','#focus'); }catch(e){} }
   else if(location.hash==='#focus'){ try{ history.replaceState(null,'',location.pathname+location.search); }catch(e){} }
 }
@@ -6037,6 +6075,114 @@ function init(){
   });
 }
 init();
+
+// ========== 관제 아티팩트 연동 (연동 허브 시트 · Apps Script) ==========
+// 원본은 각자 그대로: 조치·코멘트·메모는 이 화면의 Firebase, 특이사항·현황은 아티팩트.
+// 보낼 때마다 이 화면의 현재 상태 전체를 보내므로, 한 번 실패해도 다음 전송에서 빠짐없이 다시 맞춰진다.
+const HUB_LS = 'hubLink';
+const hub = { cfg:null, data:null, pullAt:0, pushAt:0, timer:0, busy:false, err:'', ready:{ c:false, a:false, n:false } };
+function hubCfg(){ if(hub.cfg) return hub.cfg; try{ hub.cfg = JSON.parse(localStorage.getItem(HUB_LS)||'null'); }catch(e){} return hub.cfg; }
+function hubMask(s){ return String(s==null?'':s).replace(/(0\d{1,2})[-. ]?(\d{3,4})[-. ]?(\d{4})/g, '$1-****-$3'); }
+function hubKeyLabel(k){ const p = String(k||'').split('__'); return { store:(p[0]||'').replace(/_/g,' '), loc:(p[1]||'').replace(/_/g,' ') }; }
+function hubBuild(){
+  const actions = Object.entries(state.deviceAction||{}).filter(([,r])=>r && r.status).map(([k,r])=>{ const kl = hubKeyLabel(k); return [k, r.store||kl.store, r.location||kl.loc, r.status, r.by||'', r.updatedAt||'']; });
+  const comments = Object.entries(state.comments||{}).filter(([,r])=>r && String(r.text||'').trim()).map(([k,r])=>{ const kl = hubKeyLabel(k); return [k, r.store||kl.store, r.location||kl.loc, hubMask(r.text), r.by||'', r.updatedAt||'']; });
+  const notes = [];
+  Object.entries(state.controlNotes||{}).forEach(([k,o])=>Object.entries(o||{}).forEach(([id,n])=>{ if(n && String(n.text||'').trim()) notes.push([k, id, n.store||k.replace(/_/g,' '), hubMask(n.text), n.by||'', n.at||'', n.editedBy||'', n.editedAt||'']); }));
+  return { actions, comments, notes };
+}
+async function hubPost(body){
+  const c = hubCfg(); if(!c || !c.url || !c.token) throw new Error('연동 주소가 없어요');
+  const r = await fetch(c.url, { method:'POST', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body: JSON.stringify({ token:c.token, ...body }) });
+  let j; try{ j = await r.json(); }catch(e){ throw new Error('응답을 읽지 못했어요 (URL·배포 권한 확인)'); }
+  if(!j.ok) throw new Error(j.error==='unauthorized' ? '연동 키가 맞지 않아요' : j.error==='busy' ? '허브가 잠시 바빠요' : (j.error||'실패'));
+  return j;
+}
+function hubMarkDirty(){ if(!hubCfg()) return; clearTimeout(hub.timer); hub.timer = setTimeout(hubPush, 15000); }
+async function hubPush(){
+  if(!hubCfg()) return;
+  // 세 가지를 모두 한 번은 받아온 뒤에만 보낸다 (덜 받은 상태로 보내 허브를 비우지 않도록)
+  if(!(hub.ready.c && hub.ready.a && hub.ready.n) || hub.busy){ clearTimeout(hub.timer); hub.timer = setTimeout(hubPush, 5000); return; }
+  hub.busy = true;
+  try{
+    await hubPost({ at:Date.now(), by:getUserName(false)||'', ...hubBuild() });
+    hub.pushAt = Date.now(); hub.err = '';
+  }catch(e){
+    hub.err = '보내기 실패: '+(e.message||e)+' · 2분 뒤 다시 보내요';
+    clearTimeout(hub.timer); hub.timer = setTimeout(hubPush, 120000);
+  }
+  hub.busy = false; hubRenderStatus();
+}
+async function hubPull(force){
+  if(!hubCfg()) { renderHubTab(); return; }
+  if(!force && Date.now()-hub.pullAt < 60000) return;
+  try{ hub.data = await hubPost({ action:'get' }); hub.pullAt = Date.now(); if(hub.err.startsWith('받기')) hub.err = ''; }
+  catch(e){ hub.err = '받기 실패: '+(e.message||e); }
+  hubRenderStatus();
+  const t = document.getElementById('tab-hub'); if(t && t.classList.contains('active')) renderHubTab();
+}
+function hubTime(ms){ if(!ms) return '-'; const d = new Date(ms); return `${d.getMonth()+1}/${d.getDate()} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`; }
+function hubRenderStatus(){
+  const c = hubCfg();
+  const art = ((hub.data&&hub.data.sync)||[]).find(r=>r[0]==='아티팩트');
+  const txt = !c ? '연동 안 됨' : `보낸 시각 ${hubTime(hub.pushAt)} · 받은 시각 ${hubTime(hub.pullAt)}${art&&art[1]?` · 아티팩트 동기화 ${art[1]}`:''}`;
+  const el = document.getElementById('hub-status');
+  if(el){ el.innerHTML = escHtml(txt) + (hub.err?` <span style="color:var(--danger)">${escHtml(hub.err)}</span>`:''); }
+  const t = document.getElementById('hub-tab-status');
+  if(t){ t.innerHTML = escHtml(c ? `받은 시각 ${hubTime(hub.pullAt)}${art&&art[1]?` · 아티팩트 동기화 ${art[1]}`:''}` : '설정 탭에서 연결해 주세요') + (hub.err?` <span style="color:var(--danger)">${escHtml(hub.err)}</span>`:''); }
+  const u = document.getElementById('hub-url'), k = document.getElementById('hub-token');
+  if(u && c && document.activeElement!==u && !u.value) u.value = c.url||'';
+  if(k && c && document.activeElement!==k && !k.value) k.value = c.token||'';
+}
+async function saveHubCfg(){
+  const url = document.getElementById('hub-url').value.trim(), token = document.getElementById('hub-token').value.trim();
+  if(!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)){ hub.err = 'URL은 https://script.google.com/macros/s/…/exec 형식이어야 해요'; hubRenderStatus(); return; }
+  if(!token){ hub.err = '연동 키를 넣어 주세요'; hubRenderStatus(); return; }
+  hub.cfg = { url, token };
+  try{ await hubPost({ action:'ping' }); }
+  catch(e){ hub.cfg = null; hub.err = '연결 확인 실패: '+(e.message||e); hubRenderStatus(); return; }
+  try{ localStorage.setItem(HUB_LS, JSON.stringify(hub.cfg)); }catch(e){}
+  hub.err = ''; hubRenderStatus();
+  await hubPush(); await hubPull(true);
+}
+function clearHubCfg(){
+  if(!confirm('이 브라우저의 관제 연동을 해제할까요? (이미 보낸 기록은 허브에 남아요)')) return;
+  try{ localStorage.removeItem(HUB_LS); }catch(e){}
+  hub.cfg = null; hub.data = null; hub.err = ''; clearTimeout(hub.timer);
+  document.getElementById('hub-url').value = ''; document.getElementById('hub-token').value = '';
+  hubRenderStatus(); renderHubTab();
+}
+function renderHubTab(){
+  const memoEl = document.getElementById('hub-memo'), stEl = document.getElementById('hub-status-list');
+  if(!memoEl || !stEl) return;
+  hubRenderStatus();
+  if(!hubCfg()){ memoEl.innerHTML = stEl.innerHTML = '<div class="empty">설정 탭의 \'관제 아티팩트 연동\'에서 연결해 주세요</div>'; return; }
+  if(!hub.data){ memoEl.innerHTML = stEl.innerHTML = '<div class="empty">불러오는 중…</div>'; return; }
+  const has = (q, s)=>!q || s.toLowerCase().includes(q);
+  // 메모: [기록ID, 작성일시, 분류, 고객사, 매장, 내용, 작성자, 해결여부, 고정, 갱신일시]
+  const mq = document.getElementById('hub-memo-q').value.trim().toLowerCase(), showDone = document.getElementById('hub-memo-done').checked;
+  const memo = (hub.data.memo||[]).filter(r=>(showDone || r[7]!=='해결') && has(mq, [r[2],r[3],r[4],r[5],r[6]].join(' ')))
+    .sort((a,b)=>((b[8]==='고정')-(a[8]==='고정')) || String(b[1]).localeCompare(String(a[1])));
+  memoEl.innerHTML = memo.length ? memo.map(r=>`<div style="padding:8px 0;border-bottom:1px solid var(--border)${r[7]==='해결'?';opacity:.55':''}">
+      <div style="font-size:11.5px;color:var(--text2)">${r[8]==='고정'?'📌 ':''}${escHtml(r[2])}${r[3]?' · <b>'+escHtml(r[3])+'</b>':''}${r[4]?' · '+escHtml(r[4]):''} · ${escHtml(r[6]||'팀원')} · ${escHtml(r[1])}${r[7]==='해결'?' · 해결됨':''}</div>
+      <div style="font-size:13px;white-space:pre-wrap;margin-top:2px">${escHtml(r[5])}</div></div>`).join('')
+    : '<div class="empty">기록이 없어요</div>';
+  // 현황: [고객사, 매장, 미완료, 출동 필요, 기타 사유, 가장 오래된 발생, 기기, 최근 조치내용, 갱신일시]
+  const sq = document.getElementById('hub-st-q').value.trim().toLowerCase();
+  const st = (hub.data.status||[]).filter(r=>has(sq, r[0]+' '+r[1]));
+  stEl.innerHTML = st.length ? `<table class="f-tbl"><thead><tr><th class="l">고객사</th><th class="l">매장</th><th>미완료</th><th>출동 필요</th><th>기타 사유</th><th>가장 오래된 발생</th><th class="l">기기</th><th class="l">최근 조치내용</th></tr></thead><tbody>${
+    st.map(r=>`<tr><td class="l">${escHtml(r[0])}</td><td class="l"><b>${escHtml(r[1])}</b></td><td>${escHtml(r[2])}</td><td${+r[3]>0?' style="color:var(--danger);font-weight:600"':''}>${escHtml(r[3])}</td><td>${escHtml(r[4])}</td><td>${escHtml(r[5])}</td><td class="l">${escHtml(r[6])}</td><td class="l" style="white-space:normal;min-width:200px">${escHtml(r[7])}</td></tr>`).join('')
+  }</tbody></table>` : '<div class="empty">미완료 연결 끊김이 없어요</div>';
+}
+function hubInit(){
+  commentsRef.on('value', ()=>{ hub.ready.c = true; hubMarkDirty(); });
+  deviceActionRef.on('value', ()=>{ hub.ready.a = true; hubMarkDirty(); });
+  controlNoteRef.on('value', ()=>{ hub.ready.n = true; hubMarkDirty(); });
+  setInterval(hubPush, 10*60000);              // 바뀐 게 없어도 10분마다 전체를 다시 보내 어긋남을 바로잡음
+  setInterval(()=>hubPull(true), 5*60000);
+  if(hubCfg()) hubPull(true);
+}
+hubInit();
 </script>
 </body>
 </html>
