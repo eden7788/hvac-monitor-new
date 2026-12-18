@@ -6091,6 +6091,25 @@ function hubBuild(){
   Object.entries(state.controlNotes||{}).forEach(([k,o])=>Object.entries(o||{}).forEach(([id,n])=>{ if(n && String(n.text||'').trim()) notes.push([k, id, n.store||k.replace(/_/g,' '), hubMask(n.text), n.by||'', n.at||'', n.editedBy||'', n.editedAt||'']); }));
   return { actions, comments, notes };
 }
+// 가장 최근 리포트 날짜의 판별 기기 전체 (정상 처리·조치 상태·코멘트 포함) → 관제 아티팩트 '오늘 점검'용
+async function hubJudged(){
+  const dates = Object.values(state.history||{}).map(h=>h.date).filter(Boolean).sort();
+  const date = dates[dates.length-1];
+  if(!date) return [];
+  await ensureDateDetailLoaded(date);
+  const out = [];
+  mergeStoresForDate(date).forEach(st=>(st.sensors||[]).forEach(sn=>{
+    const dk = canonicalKey(st, sn);
+    const nrec = recByKeys(state.deviceStatus||{}, dk, st.name, sn.location);
+    const normal = isNormalOn(nrec, date);
+    const act = recByKeys(state.deviceAction||{}, dk, st.name, sn.location);
+    const cm = recByKeys(state.comments||{}, dk, st.name, sn.location);
+    const verdict = normal ? '정상' : (act && act.status ? (ACTION_LABELS[act.status]||act.status) : '미확인');
+    const src = normal ? nrec : (act && act.status ? act : null);
+    out.push([date, st.brand||'', st.name||'', sn.location||'', dk, verdict, (src&&src.by)||'', (src&&src.updatedAt)||'', cm ? hubMask(cm.text) : '', sn.isUrgent ? '긴급' : '']);
+  }));
+  return out;
+}
 async function hubPost(body){
   const c = hubCfg(); if(!c || !c.url || !c.token) throw new Error('연동 주소가 없어요');
   const r = await fetch(c.url, { method:'POST', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body: JSON.stringify({ token:c.token, ...body }) });
@@ -6102,10 +6121,11 @@ function hubMarkDirty(){ if(!hubCfg()) return; clearTimeout(hub.timer); hub.time
 async function hubPush(){
   if(!hubCfg()) return;
   // 세 가지를 모두 한 번은 받아온 뒤에만 보낸다 (덜 받은 상태로 보내 허브를 비우지 않도록)
-  if(!(hub.ready.c && hub.ready.a && hub.ready.n) || hub.busy){ clearTimeout(hub.timer); hub.timer = setTimeout(hubPush, 5000); return; }
+  if(!(hub.ready.c && hub.ready.a && hub.ready.n && hub.ready.s && hub.ready.h) || hub.busy){ clearTimeout(hub.timer); hub.timer = setTimeout(hubPush, 5000); return; }
   hub.busy = true;
   try{
-    await hubPost({ at:Date.now(), by:getUserName(false)||'', ...hubBuild() });
+    let judged; try{ judged = await hubJudged(); }catch(e){ console.error('판별 목록 만들기 오류:', e); }
+    await hubPost({ at:Date.now(), by:getUserName(false)||'', ...hubBuild(), ...(judged ? { judged } : {}) });
     hub.pushAt = Date.now(); hub.err = '';
   }catch(e){
     hub.err = '보내기 실패: '+(e.message||e)+' · 2분 뒤 다시 보내요';
@@ -6178,6 +6198,8 @@ function hubInit(){
   commentsRef.on('value', ()=>{ hub.ready.c = true; hubMarkDirty(); });
   deviceActionRef.on('value', ()=>{ hub.ready.a = true; hubMarkDirty(); });
   controlNoteRef.on('value', ()=>{ hub.ready.n = true; hubMarkDirty(); });
+  deviceStatusRef.on('value', ()=>{ hub.ready.s = true; hubMarkDirty(); });
+  alertHistRef.on('value', ()=>{ hub.ready.h = true; hubMarkDirty(); });
   setInterval(hubPush, 10*60000);              // 바뀐 게 없어도 10분마다 전체를 다시 보내 어긋남을 바로잡음
   setInterval(()=>hubPull(true), 5*60000);
   if(hubCfg()) hubPull(true);
